@@ -104,6 +104,7 @@ export default {
       progress: 'Прогресс',
       timeRemaining: 'Осталось времени',
       reconnect: 'Переподключить',
+      disconnect: 'Отключить',
       dimensions: {
         title: 'Габариты',
         width: 'Ширина',
@@ -221,7 +222,8 @@ export default {
     gcodeRequired: 'Введите G-code команду',
     gcodeSent: 'Команда отправлена успешно',
     connectionError: 'Ошибка подключения',
-    dataEmpty: 'Данные подключения не могут быть пустыми!'
+    dataEmpty: 'Данные подключения не могут быть пустыми!',
+    disconnectSuccess: 'Станок успешно отключён'
   },
 
   // Время
@@ -237,6 +239,7 @@ export default {
     loading: 'Загрузка...',
     updating: 'Обновление...',
     connecting: 'Подключение...',
+    disconnecting: 'Отключение...',
     printing: 'Выполнение...',
     processing: 'Обработка...'
   }

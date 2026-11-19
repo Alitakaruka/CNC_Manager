@@ -5,7 +5,6 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"time"
@@ -67,110 +66,9 @@ func (PS *CNCServer) Serve() {
 
 }
 
-// HTTP +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-func (PS *CNCServer) ConnectPrinter(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "undefined query", http.StatusBadRequest)
-		log.Println("undefined query")
-		return
-	}
-	information := Service.ConnectionData{}
-	ex := json.NewDecoder(r.Body).Decode(&information)
-	if ex != nil {
-		http.Error(w, "Failed to decode json: "+ex.Error(), http.StatusBadRequest)
-		log.Println("Failed to decode json: " + ex.Error())
-		return
-	}
-	ex = PS.Manager.Connect(information)
-	if ex != nil {
-		http.Error(w, "Failed to connect the CNC due to: "+ex.Error(), http.StatusBadRequest)
-		log.Println("Failed to connect the CNC due to: " + ex.Error())
-		return
-	}
-	w.Write([]byte("ok"))
-}
-
-func (PS *CNCServer) SendGCode(w http.ResponseWriter, r *http.Request) {
-	Gcode := r.URL.Query().Get("GCode")
-	uniqueKey := r.URL.Query().Get("uniqueKey")
-	log.Println(r.URL.Query())
-	if Gcode == "" || uniqueKey == "" {
-		http.Error(w, "void parametrs", http.StatusBadRequest)
-		return
-	}
-	ex := PS.Manager.SendGCode(Gcode, uniqueKey)
-	if ex != nil {
-		http.Error(w, ex.Error(), http.StatusBadRequest)
-		return
-	}
-	w.Write([]byte("ok"))
-}
-
-func (PS *CNCServer) ExecuteTask(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	r.ParseMultipartForm(32 << 20) // 32MB max
-	file, _, ex := r.FormFile("PrintFile")
-	if ex != nil {
-		http.Error(w, "Failed to get file: "+ex.Error(), http.StatusBadRequest)
-		log.Println("Failed to get file: " + ex.Error())
-		return
-	}
-	defer file.Close()
-
-	fileBytes, ex := io.ReadAll(file)
-	if ex != nil {
-		http.Error(w, "Failed to read file: "+ex.Error(), http.StatusBadRequest)
-		log.Println("Failed to read file: " + ex.Error())
-		return
-	}
-
-	Key := r.URL.Query().Get("uniqueKey")
-	if Key == "" {
-		http.Error(w, "uniqueKey parameter is required", http.StatusBadRequest)
-		return
-	}
-
-	ex = PS.Manager.ExecuteTask(Key, fileBytes)
-	if ex != nil {
-		http.Error(w, "Failed to execute task: "+ex.Error(), http.StatusBadRequest)
-		log.Println("Failed to execute task: " + ex.Error())
-		return
-	}
-
-	w.Write([]byte("Start printing!"))
-}
-
-func (PS *CNCServer) UploadFile(w http.ResponseWriter, r *http.Request) {
-	r.ParseForm()
-	file, _, ex := r.FormFile("PrintFile")
-	if ex != nil {
-		http.Error(w, ex.Error(), http.StatusBadRequest)
-		return
-	}
-	defer file.Close()
-	fileBytes, ex := io.ReadAll(file)
-	if ex != nil {
-		http.Error(w, ex.Error(), http.StatusBadRequest)
-	}
-	Key := r.URL.Query().Get("uniqueKey")
-	PS.Manager.UploadFile(Key, "test.gcode", fileBytes)
-	w.Write([]byte("Start printing!"))
-}
-
-func (PS *CNCServer) GetPrintersInformation(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(PS.Manager.GetJson()))
-}
-
 func mainHandled(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, "WEB/Server/files/index.html")
 }
-
-//HTTP ----------------------------------------------------------------------
 
 // WEB SOCKET ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 func (PS *CNCServer) HandleWS(w http.ResponseWriter, r *http.Request) {
@@ -182,122 +80,31 @@ func (PS *CNCServer) WsCallBack(client *Client, message []byte) {
 	client.WriteMessage(Responce)
 }
 
-const PingTime = time.Second * 5
-
-// func (PS *CNCServer) DataUpdater() {
-// 	go func() {
-// 		PS.TimerUpdader.WaitNewData()
-// 		PS.Hub.Send([]byte(PS.TimerUpdader.GetNowData()),false)
-// 	}()
-// 	go func() {
-// 		PS.StatusUpdader.WaitNewData()
-// 		PS.Hub.Send([]byte(PS.StatusUpdader.GetNowData()),false)
-// 	}()
-// 	go func() {
-// 		PS.LogsUpdader.WaitNewData()
-// 		PS.Hub.Send([]byte(PS.LogsUpdader.GetNowData()))
-// 	}()
-// }
-
 func (PS *CNCServer) ExecuteWSMessage(msg []byte) []byte {
-	var mas WSMessage
-	err := json.Unmarshal([]byte(msg), &mas)
+	var WSmsg WSMessage
+	err := json.Unmarshal([]byte(msg), &WSmsg)
 	if err != nil {
 		log.Println(err)
 	}
-
-	// fmt.Printf("mas: %v\n", mas)
-	// log.Println("WebSocket message" + msg)
-	switch mas.Type {
+	
+	switch WSmsg.Type {
 	case "connect":
-		con := Service.ConnectionData{}
-		json.Unmarshal(mas.Data, &con)
-		err := PS.Manager.Connect(con)
-		if err != nil {
-			log.Printf("The device: %v, connected by %v, cant connected by reason: %v", con.ConnectionData, con.TypeOfConnection, err.Error())
-			return WEB_Socket_ERROR(mas.ReqId, err.Error())
-		}
-		return WEB_Socket_ACK(mas.ReqId, true)
+		return PS.connect(WSmsg)
+	case "disconnect":
+		return PS.disconnect(WSmsg)
 	case "reconnect":
-		con := struct {
-			UniqueKey string `json:"uniqueKey"`
-		}{}
-		json.Unmarshal(mas.Data, &con)
-		err := PS.Manager.Reconnect(con.UniqueKey)
-		if err != nil {
-			return WEB_Socket_ERROR(mas.ReqId, err.Error())
-		} else {
-			return WEB_Socket_ACK(mas.ReqId, true)
-		}
+		return PS.reconnect(WSmsg)
 	case "GetMachines":
-		cncsJson := PS.Manager.GetJson()
-		if cncsJson != "" && cncsJson != "[]" {
-			cncsMsg := fmt.Sprintf(`{"type":"printers","data":%s}`, cncsJson)
-			PS.Hub.Send([]byte(cncsMsg), false)
-		}
-
-		return WEB_Socket_ACK(mas.ReqId, true)
-
+		return PS.getMachines(WSmsg)
 	case "GetRegistry":
-
-		// cncsJson := PS.Manager.GetJson()
-		// if cncsJson != "" && cncsJson != "[]" {
-		// 	cncsMsg := fmt.Sprintf(`{"type":"printers","data":%s}`, cncsJson)
-		// 	PS.Hub.Send([]byte(cncsMsg), false)
-		// }
-
-		reg := PS.Manager.GetRegistry()
-		PS.Hub.Send(reg, false)
-		return WEB_Socket_ACK(mas.ReqId, true)
-
+		return PS.getRegistry(WSmsg)
 	case "command":
-		Command := struct {
-			Gcode     string `json:"gcode"`
-			UniqueKey string `json:"uniqueKey"`
-		}{}
-
-		err := json.Unmarshal(mas.Data, &Command)
-		if err != nil {
-			return WEB_Socket_ERROR(mas.ReqId, err.Error())
-		}
-		err = PS.Manager.SendGCode(Command.Gcode, Command.UniqueKey)
-		if err != nil {
-			return WEB_Socket_ERROR(mas.ReqId, err.Error())
-		}
-		return WEB_Socket_ACK(mas.ReqId, true)
-
+		return PS.commandGcode(WSmsg)
 	case "executeTask":
-		task := struct {
-			UniqueKey string `json:"uniqueKey"`
-			FileName  string `json:"fileName"`
-			FileData  []byte `json:"fileData"`
-		}{}
-		err := json.Unmarshal(mas.Data, &task)
-		if err != nil {
-			return WEB_Socket_ERROR(mas.ReqId, err.Error())
-		}
-
-		/////////////////////////////
-		// fmt.Printf("task.FileData: %v\n", string(task.FileData))
-		// enc := base64.StdEncoding.EncodeToString(task.FileData)
-
-		// dec, err := base64.StdEncoding.DecodeString(enc)
-		// if err != nil {
-		// 	log.Fatal(err)
-		// }
-
-		////////////////////////////
-
-		// fmt.Printf("task.FileData: %v\n", task.FileData)
-		// fmt.Printf("base64.StdEncoding.EncodeToString((task.FileData)): %v\n", base64.StdEncoding.EncodeToString((task.FileData)))
-		err = PS.Manager.ExecuteTask(task.UniqueKey, (task.FileData))
-		if err != nil {
-			return WEB_Socket_ERROR(mas.ReqId, err.Error())
-		}
-		return WEB_Socket_ACK(mas.ReqId, true)
+		return PS.executeTask(WSmsg)
 	}
 
-	return []byte{}
+	return WEB_Socket_ERROR(WSmsg.ReqId, "Undefinde command")
 }
 
 func (PS *CNCServer) UpdateCNCData() {
@@ -359,4 +166,90 @@ func (PS *CNCServer) UpdateLogs() {
 		id++
 		PS.Hub.Send(js, true)
 	}
+}
+
+func (PS *CNCServer) connect(msg WSMessage) []byte {
+	con := Service.ConnectionData{}
+	json.Unmarshal(msg.Data, &con)
+	err := PS.Manager.Connect(con)
+	if err != nil {
+		log.Printf("The device: %v, connected by %v, cant connected by reason: %v", con.ConnectionData, con.TypeOfConnection, err.Error())
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) disconnect(msg WSMessage) []byte {
+	fmt.Println(string(msg.Data))
+	con := Service.UniqueKey{}
+	json.Unmarshal(msg.Data, &con)
+
+	err := PS.Manager.Disconnect(con.Key)
+
+	if err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) reconnect(msg WSMessage) []byte {
+	con := struct {
+		UniqueKey string `json:"uniqueKey"`
+	}{}
+	json.Unmarshal(msg.Data, &con)
+	err := PS.Manager.Reconnect(con.UniqueKey)
+	if err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) getMachines(msg WSMessage) []byte {
+	cncsJson := PS.Manager.GetJson()
+	if cncsJson != "" && cncsJson != "[]" {
+		cncsMsg := fmt.Sprintf(`{"type":"printers","data":%s}`, cncsJson)
+		PS.Hub.Send([]byte(cncsMsg), false)
+	}
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) getRegistry(msg WSMessage) []byte {
+	reg := PS.Manager.GetRegistry()
+	PS.Hub.Send(reg, false)
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) commandGcode(msg WSMessage) []byte {
+	Command := struct {
+		Gcode     string `json:"gcode"`
+		UniqueKey string `json:"uniqueKey"`
+	}{}
+
+	err := json.Unmarshal(msg.Data, &Command)
+	if err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	err = PS.Manager.SendGCode(Command.Gcode, Command.UniqueKey)
+	if err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) executeTask(msg WSMessage) []byte {
+	task := struct {
+		UniqueKey string `json:"uniqueKey"`
+		FileName  string `json:"fileName"`
+		FileData  []byte `json:"fileData"`
+	}{}
+	err := json.Unmarshal(msg.Data, &task)
+	if err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+
+	err = PS.Manager.ExecuteTask(task.UniqueKey, (task.FileData))
+	if err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	return WEB_Socket_ACK(msg.ReqId, true)
 }

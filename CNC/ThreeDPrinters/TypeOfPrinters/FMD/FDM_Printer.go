@@ -106,38 +106,38 @@ func (P *FDMPrinterData) ExecuteTask(file []byte) {
 	P.Core.IsTaskEnd <- struct{}{}
 }
 
-func SkipHeatingCommands(gcode string) string {
-	lines := strings.Split(gcode, "\n")
-	out := make([]string, 0, len(lines))
+// func SkipHeatingCommands(gcode string) string {
+// 	lines := strings.Split(gcode, "\n")
+// 	out := make([]string, 0, len(lines))
 
-	for _, line := range lines {
-		l := strings.TrimSpace(line)
+// 	for _, line := range lines {
+// 		l := strings.TrimSpace(line)
 
-		// комментарии пропускаем как есть
-		if strings.HasPrefix(l, ";") || l == "" {
-			out = append(out, line)
-			continue
-		}
+// 		// комментарии пропускаем как есть
+// 		if strings.HasPrefix(l, ";") || l == "" {
+// 			out = append(out, line)
+// 			continue
+// 		}
 
-		// берём только первую команду (до комментария)
-		cmd := l
-		if i := strings.Index(cmd, ";"); i >= 0 {
-			cmd = cmd[:i]
-		}
-		cmd = strings.ToUpper(strings.TrimSpace(cmd))
+// 		// берём только первую команду (до комментария)
+// 		cmd := l
+// 		if i := strings.Index(cmd, ";"); i >= 0 {
+// 			cmd = cmd[:i]
+// 		}
+// 		cmd = strings.ToUpper(strings.TrimSpace(cmd))
 
-		if strings.HasPrefix(cmd, "M104") ||
-			strings.HasPrefix(cmd, "M109") ||
-			strings.HasPrefix(cmd, "M140") ||
-			strings.HasPrefix(cmd, "M190") {
-			continue // ← пропускаем нагрев 7043
-		}
+// 		if strings.HasPrefix(cmd, "M104") ||
+// 			strings.HasPrefix(cmd, "M109") ||
+// 			strings.HasPrefix(cmd, "M140") ||
+// 			strings.HasPrefix(cmd, "M190") {
+// 			continue // ← пропускаем нагрев 7043
+// 		}
 
-		out = append(out, line)
-	}
+// 		out = append(out, line)
+// 	}
 
-	return strings.Join(out, "\n")
-}
+// 	return strings.Join(out, "\n")
+// }
 
 // func FixGCodeLine(line string) string {
 // 	if len(line) == 0 {

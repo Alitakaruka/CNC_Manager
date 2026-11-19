@@ -23,43 +23,31 @@ function PrintersTable({ SetNowPrinter, SetDetailsIsOpen }) {
   const { t } = useLocalization()
   const startedRef = useRef(false)
 
-  // // // HTTP fallback для загрузки CNC станков
-  const fetchCncs = async () => {
-    try {
-      const response = await fetch('/api/Printers', {
-        method: 'GET',
-        headers: { 'Content-Type': 'application/json' }
-      })
-      
-      if (response.ok) {
-        const json = await response.json()
-        if (Array.isArray(json)) {
-          setCncs(json)
-          setLoading(false)
-        }
-      }
-    } catch (err) {
-      console.log("Error loading CNC stations: " + err.message)
-      setLoading(false)
-    }
-  }
 
   // // Запрос через WebSocket
   const requestCncsViaWS = async () => {
-    try {
-      if (wsClient.isConnected) {
-        const data = await wsClient.request('GetMachines', {})
-        if (Array.isArray(data)) {
-          setCncs(data)
-          setLoading(false)
-          return true
-        }
+  try {
+    if (wsClient.Connected) {
+      const data = await Promise.race([
+        wsClient.request('GetMachines', {}),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error('WebSocket timeout')), 5000)
+        )
+      ])
+
+      if (Array.isArray(data)) {
+        setCncs(data)
+        setLoading(false)
+        return true
       }
-    } catch (err) {
-      console.log("WS request failed: " + err.message)
     }
-    return false
+  } catch (err) {
+    console.log("WS request failed: " + err.message)
   }
+
+  setLoading(false)
+  return false
+}
 
   // WebSocket handlers и начальная загрузка
   useEffect(() => {
@@ -91,7 +79,7 @@ function PrintersTable({ SetNowPrinter, SetDetailsIsOpen }) {
     // Начальная загрузка данных
     const loadInitialData = async () => {
       setLoading(true)
-      if (wsClient.isConnected) {
+      if (wsClient.Connected) {
         const success = await requestCncsViaWS()
         if (!success) {
           await fetchCncs()
@@ -106,10 +94,10 @@ function PrintersTable({ SetNowPrinter, SetDetailsIsOpen }) {
     let interval
     const visibilityHandler = () => {
       clearInterval(interval)
-      if (!wsClient.isConnected) {
+      if (!wsClient.Connected) {
         const ms = document.visibilityState === 'visible' ? 5000 : 10000
         interval = setInterval(() => {
-          if (!wsClient.isConnected) {
+          if (!wsClient.Connected) {
             fetchCncs()
           }
         }, ms)

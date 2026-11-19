@@ -15,20 +15,6 @@ export default async function SendGCode(GCodeStr, UniqueKey) {
     }
   }
 
-  // HTTP fallback
-  try {
-    const query = `GCode=${encodeURIComponent(GCodeStr)}&uniqueKey=${encodeURIComponent(UniqueKey)}`
-    const response = await fetch(`/api/sendGCode?${query}`, { method: "POST", headers: { 'Content-Type': 'application/json' } })
-    if (!response.ok) {
-      const errorText = await response.text()
-      throw new Error(`Ошибка сервера: ${errorText}`)
-    }
-    const result = await response.text()
-    return result
-  } catch (error) {
-    console.error('G-code error:', error)
-    throw new Error(`Ошибка отправки G-code: ${error.message}`)
-  }
 }
 
 export function moveAxis(axis, stepValue, direction = 1) {

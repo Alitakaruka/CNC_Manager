@@ -20,6 +20,9 @@ type ConnectionData struct {
 	UniqueKey        string
 }
 
+type UniqueKey struct {
+	Key string `json:"UniqueKey"`
+}
 type CNCManager struct {
 	IsChargeTable    chan []byte
 	TimeIsCharged    chan []byte
@@ -101,6 +104,8 @@ func (CNC_M *CNCManager) Connect(conData ConnectionData) error {
 		select {
 		case <-CNC_M.CNC_Machines[index].IsClose:
 			return CNC_M.reconect(index)
+		case <-CNC_M.CNC_Machines[index].IsConnecting:
+			return errors.New("CNC connecting now. Wait.")
 		default:
 			return errors.New("CNC is already connected")
 		}
@@ -131,6 +136,21 @@ func (CNC_M *CNCManager) Connect(conData ConnectionData) error {
 	return nil
 }
 
+func (CNC_M *CNCManager) Disconnect(Key string) error {
+	DeviceId, find := CNC_M.findByKey(Key)
+
+	fmt.Printf("Key: %v\n", Key)
+
+	if !find {
+		return errors.New("The device is not find!")
+	}
+
+	Machine := CNC_M.CNC_Machines[DeviceId]
+	Machine.CloseConnection("User interrupt")
+
+	return nil
+}
+
 func (CNC_M *CNCManager) StartCNC(cnc *CNC.CNCCore) {
 	CNC_M.IsChargeTable <- []byte(CNC_M.GetJson())
 	go CNC_M.DataBase.AddMachine(cnc)
@@ -147,28 +167,32 @@ func (CNC_M *CNCManager) GetTimeCharge() []byte {
 
 func (CNC_M *CNCManager) UpdateMachineData(Machine *CNC.CNCCore) {
 	CNC_M.online++
+	defer func() { CNC_M.online-- }()
 	CNC_M.chargeStatus()
 	for {
 		select {
 		case <-Machine.IsCharge:
-			json := CNC_M.GetMachineJson(Machine)
+			json, err := Machine.GetJson()
+			if err != nil {
+				log.Println(err)
+				continue
+			}
 			CNC_M.NewDataCncBuffer <- json
 
 		case log := <-Machine.Logs:
 			CNC_M.Logs <- log
 		case <-Machine.IsClose:
-			CNC_M.online--
 			CNC_M.chargeStatus()
-			CNC_M.NewDataCncBuffer <- CNC_M.GetMachineJson(Machine)
 			return
-			// default:
-
 		}
 	}
 }
 
 func (CNC_M *CNCManager) chargeStatus() {
-	CNC_M.IsStatusCharge <- []byte(fmt.Sprintf(`{"type":"status","data":{"online":%d,"printing":%d,"offline":%d,"total":%d}}`, CNC_M.online, CNC_M.working, CNC_M.ofline, CNC_M.total))
+	CNC_M.IsStatusCharge <- []byte(
+		fmt.Sprintf(
+			`{"type":"status","data":{"online":%d,"printing":%d,"offline":%d,"total":%d}}`,
+			CNC_M.online, CNC_M.working, CNC_M.ofline, CNC_M.total))
 }
 
 func (CNC_M *CNCManager) GetStatus() []byte {
@@ -186,8 +210,8 @@ func (M *CNCManager) GetNewCncData() []byte {
 func (CNC_M *CNCManager) findByConnectionData(ConData ConnectionData) (int, bool) {
 	for ind, CNC := range CNC_M.CNC_Machines {
 		DTO := CNC.GetDTO()
-		if DTO.ConnectionType == ConData.TypeOfConnection &&
-			DTO.ConnectionData == ConData.ConnectionData {
+		if DTO.TypeOfConnection == ConData.TypeOfConnection &&
+			DTO.TypeOfConnection == ConData.ConnectionData {
 			return ind, true
 		}
 	}
@@ -244,131 +268,27 @@ func (CNC_M *CNCManager) Reconnect(uniqueKey string) error {
 		}
 	}
 
-	if DTO := CNC_M.DataBase.FindByKey(uniqueKey); DTO != nil {
-		Con := ConnectionData{}
-		Con.ConnectionData = DTO.ConnectionData
-		Con.TypeOfConnection = DTO.ConnectionType
-		Con.UniqueKey = uniqueKey
-		return CNC_M.Connect(Con)
-	}
+	// if DTO := CNC_M.DataBase.FindByKey(uniqueKey); DTO != nil {
+	// 	Con := ConnectionData{}
+	// 	Con.ConnectionData = DTO.ConnectionData
+	// 	Con.TypeOfConnection = DTO.ConnectionType
+	// 	Con.UniqueKey = uniqueKey
+	// 	return CNC_M.Connect(Con)
+	// }
 
 	return errors.New("the device not found")
 }
 
-type CNC_JSON struct {
-	CNC_Name string `json:"CNCName"`
-	// Version          string `json:"version"`
-	CncType          string  `json:"CncType"`
-	UniqueKey        string  `json:"uniqueKey"`
-	IsWorking        bool    `json:"isWorking"`
-	ExecutingTask    bool    `json:"executingTask"`
-	TypeOfConnection string  `json:"typeOfConnection"`
-	Progress         float32 `json:"progress"`
-	TimeRemaining    int     `json:"timeRemaining"`
-	FileStorage      bool    `json:"fileStorage"`
-	StorageFilesFMT  string  `json:"storageFilesFMT"`
-
-	TDP any `json:"TDP"` //Specifical device data
-
-	Position struct {
-		X float32 `json:"X"`
-		Y float32 `json:"Y"`
-		Z float32 `json:"Z"`
-	} `json:"position"`
-	Immutable struct {
-		Width  int `json:"width"`
-		Length int `json:"length"`
-		Height int `json:"height"`
-	} `json:"immutable"`
-
-	Light struct {
-		HasLight bool `json:"hasLight"`
-		RGBLight bool `json:"rgbLight"`
-	} `json:"light"`
-}
-
-func (CNC_M *CNCManager) GetMachineJson(machine *CNC.CNCCore) []byte {
-	// js := CNC_JSON{}
-	dto := machine.GetDTO()
-	CNC := CNC_JSON{
-		CNC_Name: dto.TARGET_MACHINE_NAME,
-		// Version:          dto.FIRMWARE_VERSION,
-		CncType:          getMachineTypeName(dto.MACHINE_TYPE),
-		UniqueKey:        dto.UniqueKey,
-		IsWorking:        dto.Flags.Connected,
-		ExecutingTask:    dto.Flags.ExecutingTask,
-		TypeOfConnection: dto.ConnectionData,
-		FileStorage:      dto.Memory.FileStorage,
-		StorageFilesFMT:  dto.Memory.FileStorageFMT,
-		Progress:         machine.Progress,
-		TimeRemaining:    0,
-	}
-
-	CNC.Position.X = dto.Position.X
-	CNC.Position.Y = dto.Position.Y
-	CNC.Position.Z = dto.Position.Z
-
-	CNC.Immutable.Width = dto.Immutable.Width
-	CNC.Immutable.Length = dto.Immutable.Length
-	CNC.Immutable.Height = dto.Immutable.Height
-
-	// CNC.TDP.NozzleTemp = "0 / 0"
-	// CNC.TDP.BedTemp = "0 / 0"
-	if realize := machine.Realize; realize != nil {
-		CNC.TDP = machine.Realize.GetJsonData()
-	}
-
-	CNC.Light.HasLight = dto.Switchable.Light
-	CNC.Light.RGBLight = dto.Switchable.RGB
-
-	jsonData, err := json.Marshal(CNC)
-	if err != nil {
-		log.Printf("Error marshaling CNCs to JSON: %v", err)
-		return []byte("[]")
-	}
-	return (jsonData)
-
-}
-
 func (CNC_M *CNCManager) GetJson() string {
-	CNCs := make([]CNC_JSON, 0, len(CNC_M.CNC_Machines))
+	CNCs := make([]string, 0, len(CNC_M.CNC_Machines))
 
 	for _, machine := range CNC_M.CNC_Machines {
-		dto := machine.GetDTO()
-		CNC := CNC_JSON{
-			CNC_Name: dto.TARGET_MACHINE_NAME,
-			// Version:          dto.FIRMWARE_VERSION,
-			CncType:          getMachineTypeName(dto.MACHINE_TYPE),
-			UniqueKey:        dto.UniqueKey,
-			IsWorking:        dto.Flags.Connected,
-			ExecutingTask:    dto.Flags.ExecutingTask,
-			TypeOfConnection: dto.ConnectionData,
-			FileStorage:      dto.Memory.FileStorage,
-			StorageFilesFMT:  dto.Memory.FileStorageFMT,
-			Progress:         machine.Progress,
-			TimeRemaining:    0,
+		js, err := machine.GetJson()
+		if err != nil {
+			log.Println(err)
+			return ""
 		}
-
-		// fmt.Printf("CNC.IsWorking: %v\n", CNC.IsWorking)
-
-		CNC.Position.X = dto.Position.X
-		CNC.Position.Y = dto.Position.Y
-		CNC.Position.Z = dto.Position.Z
-
-		CNC.Immutable.Width = dto.Immutable.Width
-		CNC.Immutable.Length = dto.Immutable.Length
-		CNC.Immutable.Height = dto.Immutable.Height
-
-		// CNC.TDP.NozzleTemp = "0 / 0"
-		// CNC.TDP.BedTemp = "0 / 0"
-		if realize := machine.Realize; realize != nil {
-			CNC.TDP = machine.Realize.GetJsonData()
-		}
-
-		CNC.Light.HasLight = dto.Switchable.Light
-		CNC.Light.RGBLight = dto.Switchable.RGB
-
-		CNCs = append(CNCs, CNC)
+		CNCs = append(CNCs, string(js))
 	}
 
 	jsonData, err := json.Marshal(CNCs)

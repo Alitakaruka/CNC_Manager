@@ -31,68 +31,68 @@ export const useSystemData = () => {
     return () => { offStatus(); offInfo(); offLog() }
   }, [])
 
-  // HTTP fallback and manual updates
-  const fetchSnapshot = async () => {
-    try {
-      const res = await fetch('/api/system/snapshot')
-      if (res.ok) {
-        const data = await res.json()
-        setSystemData(prev => ({
-          ...prev,
-          connectionStatus: data.connectionStatus || prev.connectionStatus,
-          systemInfo: data.systemInfo ? { ...data.systemInfo, lastUpdate: new Date() } : prev.systemInfo
-        }))
-      }
-    } catch {}
-  }
+  // // HTTP fallback and manual updates
+  // const fetchSnapshot = async () => {
+  //   try {
+  //     const res = await fetch('/api/system/snapshot')
+  //     if (res.ok) {
+  //       const data = await res.json()
+  //       setSystemData(prev => ({
+  //         ...prev,
+  //         connectionStatus: data.connectionStatus || prev.connectionStatus,
+  //         systemInfo: data.systemInfo ? { ...data.systemInfo, lastUpdate: new Date() } : prev.systemInfo
+  //       }))
+  //     }
+  //   } catch {}
+  // }
 
-  const updateConnectionStatus = async () => {
-    try {
-      const res = await fetch('/api/system/status')
-      if (res.ok) {
-        const data = await res.json()
-        setSystemData(prev => ({ ...prev, connectionStatus: data }))
-        return data
-      }
-    } catch {}
-    return systemData.connectionStatus
-  }
+  // const updateConnectionStatus = async () => {
+  //   try {
+  //     const res = await fetch('/api/system/status')
+  //     if (res.ok) {
+  //       const data = await res.json()
+  //       setSystemData(prev => ({ ...prev, connectionStatus: data }))
+  //       return data
+  //     }
+  //   } catch {}
+  //   return systemData.connectionStatus
+  // }
 
-  const updateSystemInfo = async () => {
-    try {
-      const res = await fetch('/api/system/info')
-      if (res.ok) {
-        const data = await res.json()
-        setSystemData(prev => ({ ...prev, systemInfo: data }))
-        return data
-      }
-    } catch {}
-    return null
-  }
+  // const updateSystemInfo = async () => {
+  //   try {
+  //     const res = await fetch('/api/system/info')
+  //     if (res.ok) {
+  //       const data = await res.json()
+  //       setSystemData(prev => ({ ...prev, systemInfo: data }))
+  //       return data
+  //     }
+  //   } catch {}
+  //   return null
+  // }
 
-  const updateLogs = async () => {
-    try {
-      const res = await fetch('/api/system/logs')
-      if (res.ok) {
-        const data = await res.json()
-        setSystemData(prev => ({ ...prev, logs: data.slice(-10) }))
-        return data
-      }
-    } catch {}
-    return []
-  }
+  // const updateLogs = async () => {
+  //   try {
+  //     const res = await fetch('/api/system/logs')
+  //     if (res.ok) {
+  //       const data = await res.json()
+  //       setSystemData(prev => ({ ...prev, logs: data.slice(-10) }))
+  //       return data
+  //     }
+  //   } catch {}
+  //   return []
+  // }
 
-  const updateAllData = async () => {
-    setIsLoading(true)
-    try {
-      if (!wsClient.connected) await fetchSnapshot()
-    } finally {
-      setIsLoading(false)
-    }
-  }
+  // const updateAllData = async () => {
+  //   setIsLoading(true)
+  //   try {
+  //     if (!wsClient.connected) await fetchSnapshot()
+  //   } finally {
+  //     setIsLoading(false)
+  //   }
+  // }
 
   useEffect(() => {
-    updateAllData()
+    // updateAllData()
     let interval
     const visibilityHandler = () => {
       clearInterval(interval)
@@ -105,7 +105,7 @@ export const useSystemData = () => {
     return () => { document.removeEventListener('visibilitychange', visibilityHandler); clearInterval(interval) }
   }, [systemData.connectionStatus.printing])
 
-  return { systemData, isLoading, updateConnectionStatus, updateSystemInfo, updateLogs, updateAllData }
+  return { systemData, isLoading}
 }
 
 export default useSystemData

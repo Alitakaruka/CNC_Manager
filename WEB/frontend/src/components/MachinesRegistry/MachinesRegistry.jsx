@@ -72,7 +72,7 @@ export default function MachinesRegistry() {
 
   const requestRegistryViaWs = useCallback(async () => {
     try {
-      if (wsClient.isConnected) {
+      if (wsClient.Connected) {
         await wsClient.request(WS_REGISTRY_REQUEST, {})
         return true
       }
@@ -111,7 +111,7 @@ export default function MachinesRegistry() {
 
     const load = async () => {
       setLoading(true)
-      if (wsClient.isConnected) {
+      if (wsClient.Connected) {
         await requestRegistryViaWs()
         setLoading(false)
       } else {

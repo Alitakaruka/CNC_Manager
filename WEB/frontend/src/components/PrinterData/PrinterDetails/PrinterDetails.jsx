@@ -21,6 +21,7 @@ import {
   ArrowLeft,
   ArrowRight,
   RotateCcw,
+  Unplug,
   Home,
   Target,
   Droplet,
@@ -31,13 +32,14 @@ import PrinterGabarites from '../Gabarites/gabarites'
 import PrinterCommands from '../Commands/PrinterCommands'
 import toast from 'react-hot-toast'
 import { useLocalization } from '../../../hooks/useLocalization.jsx'
-import ConnectionHook, {ReconnectCNC} from '../../../hooks/ConnectionHook'
+import { ReconnectCNC, DisconnectCNC } from '../../../hooks/ConnectionHook'
 import wsClient from '../../../hooks/WebSocketClient'
 
 export default function Details({ PrinterData, SetDetailsIsOpen }) {
   const fileRef = useRef(null)
   const [isUploading, setIsUploading] = useState(false)
   const [isReconnecting, setIsReconnecting] = useState(false)
+  const [isDisconnecting, setIsDisconnecting] = useState(false)
   const [currentPrinterData, setCurrentPrinterData] = useState(PrinterData)
   const { t } = useLocalization()
   const uniqueKeyRef = useRef(PrinterData?.uniqueKey || PrinterData?.UniqueKey)
@@ -64,7 +66,7 @@ export default function Details({ PrinterData, SetDetailsIsOpen }) {
     uniqueKeyRef.current = uniqueKey
 
     // Инициализируем WebSocket если еще не подключен
-    if (!wsClient.isConnected) {
+    if (!wsClient.Connected) {
       wsClient.connect()
     }
 
@@ -120,6 +122,7 @@ export default function Details({ PrinterData, SetDetailsIsOpen }) {
   // Используем currentPrinterData вместо PrinterData для отображения
   const displayData = useMemo(() => currentPrinterData || PrinterData, [currentPrinterData, PrinterData])
 
+  console.log(displayData);
   if (!displayData) {
     return null
   }
@@ -204,13 +207,13 @@ export default function Details({ PrinterData, SetDetailsIsOpen }) {
 }
 
       // HTTP fallback
-      const formData = new FormData()
-      formData.append('PrintFile', file)
-      const query = `uniqueKey=${encodeURIComponent(displayData.uniqueKey)}`
-      const response = await fetch(`/api/ExecuteTask?${query}`, {
-        method: 'POST',
-        body: formData
-      })
+      // const formData = new FormData()
+      // formData.append('PrintFile', file)
+      // const query = `uniqueKey=${encodeURIComponent(displayData.uniqueKey)}`
+      // const response = await fetch(`/api/ExecuteTask?${query}`, {
+      //   method: 'POST',
+      //   body: formData
+      // })
 
       if (!response.ok) {
         throw new Error(t('notifications.printError'))
@@ -250,23 +253,18 @@ export default function Details({ PrinterData, SetDetailsIsOpen }) {
   }
 
 
-  const handleDickonnect = async () => {
-    //  console.log("start reconnect!")
-    // if (!canReconnect) {
-    //   toast.error(t('notifications.printerNotSelected'))
-    //   console.log("Cant reconnect!")
-    //   return
-    // }
-    //  console.log("Can reconnect!")
-    setIsReconnecting(true)
+  const handleDisconnect = async () => {
+    if (controlsDisabled || !canReconnect) {
+      return
+    }
+    setIsDisconnecting(true)
     try {
-       console.log("ConnectionHook!")
       await DisconnectCNC(uniqueKey)
-      toast.success(t('header.connected'))
+      toast.success(t('notifications.disconnectSuccess'))
     } catch (e) {
       toast.error(`${t('common.error')}: ${e.message}`)
     } finally {
-      setIsReconnecting(false)
+      setIsDisconnecting(false)
     }
   }
 
@@ -339,64 +337,53 @@ export default function Details({ PrinterData, SetDetailsIsOpen }) {
                 {displayData.uniqueKey || displayData.UniqueKey}
               </span>
             </div>
+            <div className="flex items-center gap-2 mt-2">
               <motion.button
-            onClick={handleReconnect}
-            className={`px-3 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 ${controlsDisabled ? 'btn-primary' : 'btn-secondary'}`}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            disabled={isReconnecting || !canReconnect}
-            title={t('printers.details.reconnect')}
-          >
-            {isReconnecting ? (
-              <>
-                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                <span>{t('status.connecting')}</span>
-              </>
-            ) : (
-              <>
-                <RotateCcw className="h-4 w-4" />
-                <span>{t('printers.details.reconnect')}</span>
-              </>
-            )}
-          </motion.button>
-          </div>
-
-            {/* disckonned */}
-             <div>
-            <h3 className="text-lg font-semibold text-gray-900 dark:text-gray-100">
-              {displayData.CNCName || displayData.printerName || displayData.TARGET_MACHINE_NAME  || 'Unnamed CNC'}
-            </h3>
-            <div className="flex items-center space-x-2">
-              <span className={`text-sm font-medium ${getStatusColor()}`}>
-                {getStatusText()}
-              </span>
-              <span className="text-xs text-gray-500 dark:text-gray-400">
-                {displayData.uniqueKey || displayData.UniqueKey}
-              </span>
+                onClick={handleReconnect}
+                className={`px-3 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 ${controlsDisabled ? 'btn-primary' : 'btn-secondary'}`}
+                whileHover={{ scale: 1.05 }}
+                whileTap={{ scale: 0.95 }}
+                disabled={isReconnecting || isDisconnecting || !canReconnect}
+                title={t('printers.details.reconnect')}
+              >
+                {isReconnecting ? (
+                  <>
+                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                    <span>{t('status.connecting')}</span>
+                  </>
+                ) : (
+                  <>
+                    <RotateCcw className="h-4 w-4" />
+                    <span>{t('printers.details.reconnect')}</span>
+                  </>
+                )}
+              </motion.button>
+              <motion.button
+                onClick={handleDisconnect}
+                className={`px-3 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 ${
+                  controlsDisabled || isDisconnecting
+                    ? 'bg-gray-300 text-gray-500 cursor-not-allowed dark:bg-gray-700 dark:text-gray-400'
+                    : 'btn-danger'
+                }`}
+                whileHover={!controlsDisabled && !isDisconnecting ? { scale: 1.05 } : {}}
+                whileTap={!controlsDisabled && !isDisconnecting ? { scale: 0.95 } : {}}
+                disabled={isDisconnecting || isReconnecting || controlsDisabled}
+                title={t('printers.details.disconnect')}
+              >
+                {isDisconnecting ? (
+                  <>
+                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
+                    <span>{t('status.disconnecting')}</span>
+                  </>
+                ) : (
+                  <>
+                    <Unplug className="h-4 w-4" />
+                    <span>{t('printers.details.disconnect')}</span>
+                  </>
+                )}
+              </motion.button>
             </div>
-              <motion.button
-            onClick={handleDickonnect}
-            className={`px-3 py-2 rounded-lg text-sm font-medium flex items-center space-x-2 ${controlsDisabled ? 'btn-primary' : 'btn-secondary'}`}
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.95 }}
-            disabled={isReconnecting || !canReconnect}
-            title={t('printers.details.reconnect')}
-          >
-            {isReconnecting ? (
-              <>
-                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white"></div>
-                <span>{t('status.connecting')}</span>
-              </>
-            ) : (
-              <>
-                <RotateCcw className="h-4 w-4" />
-                <span>{t('printers.details.reconnect')}</span>
-              </>
-            )}
-          </motion.button>
           </div>
-
-
         </div>
 
 
@@ -426,7 +413,7 @@ export default function Details({ PrinterData, SetDetailsIsOpen }) {
                 <span className="text-sm font-medium text-orange-800 dark:text-orange-300">{t('printers.details.nozzle')}</span>
               </div>
               <div className="text-2xl font-bold text-orange-900 dark:text-orange-200">
-                {displayData.TDP?.nozzleTemp || 0}°C
+                {displayData.Extras?.nozzleTemp || 0}°C
               </div>
             </motion.div>
 
@@ -439,14 +426,14 @@ export default function Details({ PrinterData, SetDetailsIsOpen }) {
                 <span className="text-sm font-medium text-blue-800 dark:text-blue-300">{t('printers.details.bed')}</span>
               </div>
               <div className="text-2xl font-bold text-blue-900 dark:text-blue-200">
-                {displayData.TDP?.bedTemp || 0}°C
+                {displayData.Extras?.bedTemp || 0}°C
               </div>
             </motion.div>
           </div>
 
           {/* Fans Status */}
           {(() => {
-            const fansData = displayData.TDP?.fans
+            const fansData = displayData.Extras?.fans
             if (!fansData) return null
 
             // Преобразуем данные в массив для универсальной обработки

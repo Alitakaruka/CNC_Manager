@@ -104,6 +104,7 @@ export default {
       progress: 'Progress',
       timeRemaining: 'Time Remaining',
       reconnect: 'Reconnect',
+      disconnect: 'Disconnect',
       dimensions: {
         title: 'Dimensions',
         width: 'Width',
@@ -221,7 +222,8 @@ export default {
     gcodeRequired: 'Enter G-code command',
     gcodeSent: 'Command sent successfully',
     connectionError: 'Connection error',
-    dataEmpty: 'Connection data cannot be empty!'
+    dataEmpty: 'Connection data cannot be empty!',
+    disconnectSuccess: 'Machine disconnected successfully'
   },
 
   // Time
@@ -237,6 +239,7 @@ export default {
     loading: 'Loading...',
     updating: 'Updating...',
     connecting: 'Connecting...',
+    disconnecting: 'Disconnecting...',
     printing: 'Running...',
     processing: 'Processing...'
   }
