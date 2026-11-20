@@ -30,7 +30,10 @@ func (SLS *SLSPrinterData) InitRealization() error {
 	SLS.Images = CNCService.NewTransmitter()
 	SLS.Images.SetLimits(1, 1)
 
-	SLS.Core.SendMessage([]byte(SyncImageBuffer + CNCService.EndOfData))
+	err := SLS.Core.SendMessage([]byte(SyncImageBuffer + CNCService.EndOfData))
+	if err != nil {
+		return err
+	}
 	SLS.Core.WriteLog(CNCService.LogLevelInformation, "Init!")
 	// SLS.Fans = make(map[int]uint8)
 	return nil

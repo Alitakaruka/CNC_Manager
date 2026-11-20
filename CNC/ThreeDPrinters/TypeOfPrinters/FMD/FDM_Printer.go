@@ -95,14 +95,17 @@ func (P *FDMPrinterData) ExecuteTask(file []byte) {
 			if res == "" || res == CNCService.EndOfData {
 				continue
 			}
-			P.Core.SendMessage([]byte(res + CNCService.EndOfData))
+			err := P.Core.SendMessage([]byte(res + CNCService.EndOfData))
 
+			if err != nil {
+				P.Core.WriteLog(CNCService.LogLevelError, err.Error())
+				log.Println(err)
+			}
 			CurrentCommands++
 			P.Core.Progress = (float32(CurrentCommands) / float32(MaxCommands)) * 100
 			// fmt.Printf("P.Core.Progress: %v\n", P.Core.Progress)
 		}
 	}
-	fmt.Println("End!")
 	P.Core.IsTaskEnd <- struct{}{}
 }
 

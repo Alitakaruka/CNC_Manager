@@ -1,246 +1,165 @@
 export default {
-  // Общие элементы
   common: {
-    loading: 'Загрузка...',
+    loading: 'Загрузка…',
     error: 'Ошибка',
-    success: 'Успешно',
-    cancel: 'Отмена',
-    save: 'Сохранить',
-    delete: 'Удалить',
-    edit: 'Редактировать',
     close: 'Закрыть',
-    confirm: 'Подтвердить',
-    back: 'Назад',
-    next: 'Далее',
-    search: 'Поиск',
-    filter: 'Фильтр',
     refresh: 'Обновить',
+    search: 'Поиск…',
+    clear: 'Очистить',
     export: 'Экспорт',
-    import: 'Импорт',
-    settings: 'Настройки',
-    profile: 'Профиль',
-    logout: 'Выход',
-    theme: 'Тема',
-    language: 'Язык',
-    yes: 'Да',
-    no: 'Нет'
-  },
-
-  // Навигация
-  navigation: {
-    home: 'Главная',
-    printers: 'Станки',
-    reports: 'Отчёты',
-    connections: 'Подключения',
-    logs: 'Логи'
-  },
-
-  // Реестр станков (вкладка «Станки»)
-  machinesPage: {
-    title: 'Станки',
-    subtitle: 'Реестр станков (запрос GetRegistry по WebSocket). Не связан с таблицей мониторинга на главной.',
-    refresh: 'Обновить',
-    connect: 'Подключить',
-    connecting: 'Подключение…',
-    connectSuccess: 'Запрос на переподключение отправлен',
-    connectError: 'Не удалось подключить',
-    missingKey: 'Нет уникального ключа станка',
+    copied: 'Ключ скопирован',
     unnamed: 'Без имени',
-    empty: 'Нет данных о станках. Проверьте WebSocket или нажмите «Обновить».',
-    connectionDataUnavailable: '—',
-    methodCOM: 'COM',
-    methodIP: 'IP',
-    methodWifi: 'Wi‑Fi',
-    methodUSB: 'USB',
-    methodUnknown: 'Не указано',
-    columns: {
-      name: 'Наименование',
-      uniqueKey: 'Уникальный ключ',
-      connectionMethod: 'Способ подключения',
-      connectionData: 'Данные подключения',
-      actions: 'Действия'
-    }
+    unknown: '—',
   },
 
-  reportsPage: {
-    title: 'Отчёты',
-    subtitle: 'Раздел в разработке'
+  nav: {
+    dashboard: 'Мониторинг',
+    registry: 'Реестр',
   },
 
-  // Header
   header: {
     title: 'CNC Manager',
-    connected: 'Подключено',
-    disconnected: 'Отключено',
+    wsOnline: 'WS подключён',
+    wsOffline: 'WS отключён',
     online: 'Онлайн',
-    printing: 'В работе',
-    uptime: 'Время работы',
-    logs: 'Логи',
-    systemLogs: 'Системные логи',
-    totalLogs: 'Всего',
-    updated: 'Обновлено',
-    manualUpdate: 'Обновление вручную'
+    working: 'В работе',
+    uptime: 'Аптайм',
+    newConnection: 'Подключить',
+    toggleTheme: 'Переключить тему',
   },
 
-  // Принтеры (ключи оставляем, тексты меняем на CNC)
-  printers: {
-    title: 'Управление станками',
-    subtitle: 'Мониторинг и управление CNC станками',
-    status: {
-      online: 'Онлайн',
-      offline: 'Отключен',
-      printing: 'В работе',
-      ready: 'Готов',
-      error: 'Ошибка'
-    },
-    details: {
-      title: 'Детали станка',
+  machines: {
+    title: 'Активные станки',
+    searchPlaceholder: 'Поиск по имени, типу или ключу…',
+    emptyTitle: 'Нет активных станков',
+    emptySubtitle: 'Подключите первый CNC-станок по COM, IP или Wi-Fi',
+    connectAction: 'Новое подключение',
+    columns: {
+      machine: 'Станок',
       type: 'Тип',
-      version: 'Версия',
-      connection: 'Подключение',
       status: 'Статус',
-      nozzle: 'Сопло',
-      bed: 'Стол',
-      progress: 'Прогресс',
-      timeRemaining: 'Осталось времени',
-      reconnect: 'Переподключить',
-      disconnect: 'Отключить',
-      dimensions: {
-        title: 'Габариты',
-        width: 'Ширина',
-        length: 'Длина',
-        height: 'Высота'
-      },
-      position: {
-        title: 'Позиция',
-        x: 'X',
-        y: 'Y',
-        z: 'Z'
-      },
+      position: 'Позиция (X / Y / Z)',
+      telemetry: 'Прогресс / Температура',
+      connection: 'Подключение',
+    },
+    status: {
+      online: 'Готов',
+      printing: 'В работе',
+      paused: 'Пауза',
+      offline: 'Не в сети',
+    },
+  },
+
+  device: {
+    reconnect: 'Переподключить',
+    disconnect: 'Отключить',
+    reconnecting: 'Подключение…',
+    disconnecting: 'Отключение…',
+    reconnected: 'Запрос переподключения выполнен',
+    disconnected: 'Станок отключён',
+    copyKey: 'Скопировать ключ',
+    coordinates: 'Координаты (мм)',
+    dimensions: 'Рабочая область',
+    connection: 'Адрес',
+    chip: 'Контроллер',
+    storage: 'Хранилище',
+    storageAvailable: 'Доступно',
+    storageNone: 'Нет',
+    thermal: 'Температура и охлаждение',
+    nozzle: 'Сопло',
+    bed: 'Стол',
+    fans: 'Вентиляторы',
+    job: {
+      title: 'Выполнение задачи',
+      selectFile: 'Выберите файл задачи',
+      dropHint: 'Поддерживаемые форматы: {formats}',
+      start: 'Запустить задачу',
+      uploading: 'Отправка…',
+      started: 'Задача запущена',
+      fileRequired: 'Выберите файл для запуска',
+      remaining: 'Осталось',
     },
     controls: {
-      printControl: 'Управление задачей',
-      gcodeFile: 'G-code файл',
-      selectFile: 'Выберите файл',
-      startPrint: 'Запустить задачу',
-      upload: 'Загрузка...',
-      movement: 'Движение по осям',
+      title: 'Управление и G-code',
       step: 'Шаг (мм)',
-      quickCommands: 'Быстрые команды',
-      customGcode: 'Пользовательский G-code',
+      homeAll: 'Home All',
+      homeXY: 'XY',
+      homeZ: 'Z',
+      disableMotors: 'Откл. моторы',
+      gcodePlaceholder: 'Команда G-code (напр. G28, M105)…',
       send: 'Отправить',
-      sending: 'Отправка команды...'
+      commandSent: 'Команда отправлена',
+      moved: 'Перемещение отправлено',
     },
-    commands: {
-      homeAll: 'Домой',
-      homeXY: 'Home XY',
-      homeZ: 'Home Z',
-      disableMotors: 'Выключить моторы',
-      disconnect: 'Отключиться',
-      moveAxis: 'Движение по оси',
-      commandExecuted: 'Команда выполнена',
-      movementCompleted: 'Движение выполнено'
-    },
-    empty: {
-      title: 'Станки не найдены',
-      subtitle: 'Подключите станок, чтобы начать работу',
-      selectPrinter: 'Выберите станок',
-      selectPrinterSubtitle: 'Нажмите на станок в таблице, чтобы просмотреть детальную информацию и управлять им'
-    }
   },
 
-  // Подключения
-  connections: {
+  registry: {
+    title: 'Реестр станков',
+    subtitle: 'Сохранённые устройства из базы данных (GetRegistry)',
+    empty: 'Реестр пуст. Подключите станок или нажмите «Обновить».',
+    connect: 'Подключить',
+    connecting: 'Подключение…',
+    connectSuccess: 'Станок переподключён',
+    missingKey: 'У записи отсутствует уникальный ключ',
+    columns: {
+      name: 'Наименование',
+      type: 'Тип',
+      chip: 'Чип',
+      uniqueKey: 'Уникальный ключ',
+      connection: 'Подключение',
+      actions: 'Действия',
+    },
+  },
+
+  connection: {
     title: 'Новое подключение',
-    subtitle: 'Выберите тип подключения и введите необходимые данные',
-    type: 'Тип подключения',
-    data: 'Данные подключения',
-    ready: 'Готово к подключению',
-    connect: 'Подключиться',
-    connecting: 'Подключение...',
-    help: {
-      title: 'Справка по подключению:',
-      com: 'COM: Введите номер порта (например, COM3)',
-      ip: 'IP: Введите IP-адрес и порт (например, 192.168.1.100:8080)',
-      usb: 'USB: Выберите USB-устройство из списка'
+    subtitle: 'Выберите интерфейс и укажите адрес устройства',
+    typeLabel: 'Интерфейс',
+    dataLabel: 'Параметры подключения',
+    connect: 'Подключить станок',
+    connecting: 'Подключение…',
+    success: 'Станок успешно подключён',
+    types: {
+      COM: {
+        label: 'COM / Serial',
+        hint: 'Порт и скорость, например COM3:115200 или /dev/ttyUSB0:115200 (по умолчанию 9600)',
+        placeholder: 'COM3:115200 или /dev/ttyUSB0',
+      },
+      IP: {
+        label: 'IP / Ethernet',
+        hint: 'IP-адрес и порт, например 192.168.1.100:8080 (порт по умолчанию 8080)',
+        placeholder: '192.168.1.100:8080',
+      },
+      WIFI: {
+        label: 'Wi-Fi',
+        hint: 'IP-адрес устройства в Wi-Fi сети, например 192.168.1.55:8080',
+        placeholder: '192.168.1.55:8080',
+      },
     },
     errors: {
-      emptyData: 'Пожалуйста, введите данные подключения',
-      invalidCom: 'Неверный формат COM порта (например, COM3)',
-      invalidIP: 'Неверный формат IP адреса',
-      connectionFailed: 'Ошибка подключения',
-      success: 'Подключение установлено успешно!'
-    }
+      emptyData: 'Введите данные подключения',
+      invalidIP: 'Неверный формат IP-адреса (пример: 192.168.1.100:8080)',
+      unsupportedType: 'Неподдерживаемый тип подключения',
+    },
   },
 
-  // Логи
   logs: {
-    title: 'Логи станков',
-    search: 'Поиск в логах...',
+    title: 'Логи',
+    searchPlaceholder: 'Фильтр сообщений…',
+    onlySelected: 'Только выбранный',
+    autoScroll: 'Автопрокрутка',
+    empty: 'Логов пока нет',
+    emptyFiltered: 'Нет записей по фильтру',
+    cleared: 'Логи очищены',
+    exported: 'Логи экспортированы',
+    total: 'Всего',
+    shown: 'Показано',
     filters: {
       all: 'Все',
       info: 'Инфо',
-      success: 'Успех',
-      warning: 'Предупреждение',
-      error: 'Ошибка'
+      success: 'ОК',
+      warning: 'Предупр.',
+      error: 'Ошибки',
     },
-    autoScroll: 'Автопрокрутка',
-    noLogs: 'Логи не найдены',
-    changeSearch: 'Попробуйте изменить поисковый запрос',
-    total: 'Всего',
-    shown: 'Показано',
-    updateLogs: 'Обновление логов...',
-    logsUpdated: 'Логи обновлены',
-    logsCleared: 'Логи очищены',
-    logsExported: 'Логи экспортированы',
-    loadError: 'Ошибка загрузки логов',
-    types: {
-      system: 'Система',
-      connection: 'Подключение',
-      printer: 'Станок',
-      print: 'Задача',
-      command: 'Команда'
-    },
-    messages: {
-      systemStarted: 'Система запущена',
-      readyForWork: 'Готов к работе',
-      printerConnected: 'Станок подключен успешно',
-      printStarted: 'Задача запущена',
-      temperatureWarning: 'Температура шпинделя ниже рекомендуемой',
-      connectionError: 'Ошибка связи со станком',
-      commandExecuted: 'Команда выполнена успешно'
-    }
   },
-
-  // Уведомления
-  notifications: {
-    printerSelected: 'Станок выбран',
-    fileRequired: 'Пожалуйста, выберите файл для запуска',
-    printerNotSelected: 'Станок не выбран!',
-    printStarted: 'Задача запущена успешно!',
-    printError: 'Ошибка при отправке запроса на запуск',
-    gcodeRequired: 'Введите G-code команду',
-    gcodeSent: 'Команда отправлена успешно',
-    connectionError: 'Ошибка подключения',
-    dataEmpty: 'Данные подключения не могут быть пустыми!',
-    disconnectSuccess: 'Станок успешно отключён'
-  },
-
-  // Время
-  time: {
-    hours: 'ч',
-    minutes: 'м',
-    seconds: 'с',
-    days: 'д'
-  },
-
-  // Статусы
-  status: {
-    loading: 'Загрузка...',
-    updating: 'Обновление...',
-    connecting: 'Подключение...',
-    disconnecting: 'Отключение...',
-    printing: 'Выполнение...',
-    processing: 'Обработка...'
-  }
 }

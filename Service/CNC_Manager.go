@@ -313,7 +313,7 @@ func (CNC_M *CNCManager) GetLog() CNCService.Log {
 func (CNC_M *CNCManager) SendGCode(GCode, Key string) error {
 	ind, find := CNC_M.findByKey(Key)
 	if !find {
-		return errors.New("CNC not found")
+		return errors.New("the device not found")
 	}
 
 	cnc := CNC_M.CNC_Machines[ind]
@@ -324,7 +324,10 @@ func (CNC_M *CNCManager) SendGCode(GCode, Key string) error {
 			if val == "" {
 				continue
 			}
-			cnc.SendMessage([]byte(val + CNCService.EndOfData))
+			err := cnc.SendMessage([]byte(val + CNCService.EndOfData))
+			if err != nil {
+				log.Println(err)
+			}
 		}
 	}()
 

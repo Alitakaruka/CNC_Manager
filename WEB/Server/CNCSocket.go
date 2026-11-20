@@ -93,8 +93,6 @@ func ServeWs(hub *Hub, ReadCallBackFunc func(client *Client, message []byte), w 
 
 	go client.WritePump()
 	go client.ReadPump(ReadCallBackFunc)
-
-	log.Println("New connection accepted sucsessfuly!")
 }
 
 type Hub struct {

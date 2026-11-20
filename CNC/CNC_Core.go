@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"runtime/debug"
@@ -177,16 +176,24 @@ func (cnc *CNCCore) CNCStart() {
 	go cnc.PrepareCommands()
 	go cnc.readResponces()
 	go func() {
-		cnc.Connection.WaitClosed()
-		log.Println("The machine was disconect!" + cnc.DTO.CNCName)
-		cnc.CloseConnection("Connection closed")
+		select {
+		case <-cnc.Connection.WaitClosed():
+			cnc.CloseConnection("Connection closed")
+		case <-cnc.IsClose:
+			return
+		}
+
 	}()
 
 	cnc.SyncBuffers()
 }
 
 func (cnc *CNCCore) SyncBuffers() {
-	cnc.SendMessage([]byte(CNCService.EndOfData + CNCService.SYNC + CNCService.EndOfData))
+	err := cnc.SendMessage([]byte(CNCService.EndOfData + CNCService.SYNC + CNCService.EndOfData))
+	if err != nil {
+		cnc.WriteLog(CNCService.LogLevelError, err.Error())
+		log.Println(err)
+	}
 }
 
 func (cnc *CNCCore) readResponces() {
@@ -221,7 +228,11 @@ func (cnc *CNCCore) InitDevice() error {
 	cnc.FileTransmitter.SetLimits(1, 1)
 
 	go cnc.readConnectionAsync()
-	cnc.SendMessage([]byte(CNCService.EndOfData + CNCService.Identification + CNCService.EndOfData))
+	err := cnc.SendMessage([]byte(CNCService.EndOfData + CNCService.Identification + CNCService.EndOfData))
+
+	if err != nil {
+		return err
+	}
 
 	var Data []byte
 	stop := false
@@ -282,37 +293,28 @@ func (cnc *CNCCore) WriteLog(logLevel, Log string) {
 }
 
 func (cnc *CNCCore) readConnectionAsync() {
-	// cnc.ReceiveBuffer = cnc.ReceiveBuffer[:0]
 	reader := bufio.NewReader(cnc.Connection)
 
 	for {
+		Byte, ex := reader.ReadByte()
+		if ex != nil {
+			cnc.WriteLog(CNCService.LogLevelError, ex.Error())
+			cnc.CloseConnection(ex.Error())
+		}
+
+		if cnc.watchDog != nil {
+			cnc.watchDog.Alive()
+		}
 		select {
+		case cnc.ReceiveBuffer <- Byte:
+
 		case <-cnc.IsClose:
-			// fmt.Println("stop reading!")
 			return
 		default:
-			Byte, ex := reader.ReadByte()
-
-			if ex != nil && ex != io.EOF {
-				cnc.WriteLog(CNCService.LogLevelError, ex.Error())
-				log.Println(ex)
-				cnc.CloseConnection(ex.Error())
-				// fmt.Printf("Byte: %v\n", Byte)
-			}
-
-			if cnc.watchDog != nil {
-				cnc.watchDog.Alive()
-			}
-			select {
-			case cnc.ReceiveBuffer <- Byte:
-			default:
-				log.Println("ReceiveBuffer overflow!")
-				time.Sleep(time.Second)
-			}
-
+			log.Println("ReceiveBuffer overflow!")
+			time.Sleep(time.Second)
 		}
 	}
-
 }
 
 func (cnc *CNCCore) CheckConnection_Async() {
@@ -326,7 +328,11 @@ func (cnc *CNCCore) CheckConnection_Async() {
 			if cnc.DTO.Flags.IsExecutingTask {
 				continue
 			}
-			cnc.SendMessage([]byte(CNCService.EndOfData))
+			err := cnc.SendMessage([]byte(CNCService.EndOfData))
+			if err != nil {
+				cnc.WriteLog(CNCService.LogLevelError, err.Error())
+				log.Println(err)
+			}
 		}
 	}
 }
@@ -375,22 +381,22 @@ func (cnc *CNCCore) PrepareCommands() {
 	}
 }
 
-func (cnc *CNCCore) SendMessage(message []byte) {
+func (cnc *CNCCore) SendMessage(message []byte) error {
+
 	if cnc.transmitter.Wait(len(message)) {
 		cnc.transmitter.Trainsmit(len(message))
-		_, ex := cnc.Connection.Write(message)
-		// if len(message) > 0 {
-		// 	// log.Printf("I send:%v", string(message))
-		// 	// fmt.Printf("cnc.Transmitter.CurrentFreeBytes: %v\n", cnc.Transmitter.CurrentFreeBytes)
-		// 	// fmt.Printf("cnc.Transmitter.MaxBytes: %v\n", cnc.Transmitter.MaxBytes)
-		// }
-		if ex != nil {
-			cnc.CloseConnection(ex.Error())
-			cnc.WriteLog(CNCService.LogLevelError, ex.Error())
+		_, err := cnc.Connection.Write(message)
+
+		if err != nil {
+			cnc.CloseConnection(err.Error())
+			return err
 		}
 	} else {
-		cnc.WriteLog(CNCService.LogLevelWarning, "Device command size too large!The command will be ignored!")
+		err := fmt.Errorf("the commadn: %s is not executed! Command too large!", string(message))
+		cnc.WriteLog(CNCService.LogLevelWarning, err.Error())
+		return err
 	}
+	return nil
 }
 
 func (cnc *CNCCore) Reconnect() error {
@@ -535,7 +541,7 @@ func (cnc *CNCCore) CreatePages(pg chan string, base64Str []byte) {
 }
 
 func (cnc *CNCCore) CloseConnection(cause string) {
-	log.Printf("Connection closed. Cause: %v\n", cause)
+
 	cnc.mutex.Lock()
 	defer cnc.mutex.Unlock()
 	select {
@@ -544,6 +550,7 @@ func (cnc *CNCCore) CloseConnection(cause string) {
 	default:
 
 	}
+	log.Printf("Connection closed. Cause: %v\n", cause)
 	cnc.Connection.Close()
 
 	if cnc.watchDog != nil {

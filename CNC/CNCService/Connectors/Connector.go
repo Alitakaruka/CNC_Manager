@@ -10,7 +10,7 @@ type CNCConnector interface {
 	Connect() error
 	Reconnect() error
 	io.ReadWriteCloser
-	WaitClosed()
+	WaitClosed() chan struct{}
 }
 
 // trackCloser оборачивает io.ReadWriteCloser и сигнализирует через канал о закрытии
@@ -38,27 +38,21 @@ func (t *trackCloser) Read(p []byte) (int, error) {
 
 // Write проксирует Write
 func (t *trackCloser) Write(p []byte) (int, error) {
-
-	// log.Println("i write:" + string(p))
 	t.Wmu.Lock()
 	n, err := t.ReadWriteCloser.Write(p)
 	t.Wmu.Unlock()
 	return n, err
 }
 
-// Close проксирует Close и закрывает канал только один раз
 func (t *trackCloser) Close() error {
-	fmt.Println("Close")
 	var err error
 	err = t.ReadWriteCloser.Close()
-	fmt.Println("Rw closer")
 	t.once.Do(func() {
-		close(t.closed) // уведомляем всех, кто ждет
+		close(t.closed)
 	})
 	return err
 }
 
-// WaitClosed блокирует до момента закрытия
-func (t *trackCloser) WaitClosed() {
-	<-t.closed
+func (t *trackCloser) WaitClosed() chan struct{} {
+	return t.closed
 }

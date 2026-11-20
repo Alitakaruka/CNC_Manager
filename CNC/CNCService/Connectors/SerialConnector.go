@@ -4,7 +4,7 @@ import (
 	"math"
 	"strconv"
 
-	Serial "github.com/jacobsa/go-serial/serial"
+	Serial "go.bug.st/serial"
 )
 
 type SerialConnector struct {
@@ -22,20 +22,17 @@ func round(f float64) float64 {
 }
 
 func (SC *SerialConnector) Connect() error {
-	options := Serial.OpenOptions{
-		PortName: SC.PortName,
-		BaudRate: uint(SC.BaudRate),
+	mode := Serial.Mode{
+		BaudRate: SC.BaudRate,
 		DataBits: 8,
-		StopBits: 1,
+		StopBits: Serial.OneStopBit,
 		// MinimumReadSize:       1,
-		ParityMode:            Serial.PARITY_NONE,
-		RTSCTSFlowControl:     false,
-		InterCharacterTimeout: 300,
+		Parity: Serial.NoParity,
 	}
 
 	// fmt.Printf("uint(round(float64(options.InterCharacterTimeout)/100.0) * 100): %v\n", uint(round(float64(options.InterCharacterTimeout)/100.0)*100))
 
-	port, ex := Serial.Open(options)
+	port, ex := Serial.Open(SC.PortName, &mode)
 	if ex != nil {
 		return ex
 	}
