@@ -42,7 +42,7 @@ export default function Header({ activeTab, onTabChange, onOpenConnect }) {
       : systemStatus.online
   const workingCount =
     machines.length > 0
-      ? machines.filter((m) => m.isExecuting).length
+      ? machines.filter((m) => m.isConnected && m.isExecuting).length
       : systemStatus.printing
 
   const navItems = [

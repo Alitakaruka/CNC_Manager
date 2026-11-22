@@ -1,6 +1,6 @@
 let logSeq = 0
 
-function safeParseObject(value) {
+export function safeParseObject(value) {
   if (!value) return null
   if (typeof value === 'string') {
     try {
@@ -74,9 +74,9 @@ function normalizeExtras(rawExtras) {
   const obj = safeParseObject(rawExtras)
   if (!obj) return null
 
-  const nozzleTemp = parseTempPair(obj.nozzleTemp)
-  const bedTemp = parseTempPair(obj.bedTemp)
-  const fans = normalizeFans(obj.fans)
+  const nozzleTemp = parseTempPair(obj.nozzleTemp ?? obj.NozzleTemp)
+  const bedTemp = parseTempPair(obj.bedTemp ?? obj.BedTemp)
+  const fans = normalizeFans(obj.fans ?? obj.Fans)
 
   if (!nozzleTemp && !bedTemp && fans.length === 0) return null
 
@@ -93,18 +93,34 @@ function normalizeExtras(rawExtras) {
  */
 export function normalizeMachine(rawInput) {
   const raw = safeParseObject(rawInput)
-  if (!raw) return null
+  if (!raw || Array.isArray(raw)) return null
 
   const dto = raw.DTO && typeof raw.DTO === 'object' ? { ...raw.DTO, ...raw } : raw
   const uniqueKey = String(dto.uniqueKey || dto.UniqueKey || '').trim()
   if (!uniqueKey) return null
 
-  const flags = dto.Flags || {}
-  const isExecuting = Boolean(
-    flags.IsExecutingTask || flags.ExecutingTask || dto.executingTask
+  const flags = dto.Flags || dto.flags || {}
+  const pos = dto.position || dto.Position || {}
+  const imm = dto.immutable || dto.Immutable || {}
+  const lightObj = dto.light || dto.Light || {}
+
+  const rawProgress =
+    dto.progress ?? dto.Progress ?? dto.taskProgres ?? dto.TaskProgres ?? 0
+  const progress = Math.min(100, Math.max(0, toNumber(rawProgress, 0)))
+
+  const isConnected = Boolean(flags.Connected ?? flags.connected ?? dto.isWorking)
+  const isPaused = Boolean(isConnected && (flags.Pause ?? flags.pause))
+  const explicitExecuting = Boolean(
+    flags.IsExecutingTask ||
+      flags.ExecutingTask ||
+      flags.isExecutingTask ||
+      dto.executingTask
   )
-  const isPaused = Boolean(flags.Pause)
-  const hasExplicitOnlineFlag = Boolean(dto.isWorking || flags.Connected)
+  const isExecuting = Boolean(
+    isConnected &&
+      !isPaused &&
+      (explicitExecuting || (progress > 0 && progress < 100))
+  )
 
   return {
     uniqueKey,
@@ -112,29 +128,28 @@ export function normalizeMachine(rawInput) {
     type: String(dto.CncType || dto.printerType || dto.MACHINE_TYPE || '').trim(),
     chip: String(dto.Device_Chip_Name || '').trim(),
     connection: String(dto.typeOfConnection || dto.connectionData || dto.ConnectionData || '').trim(),
-    hasExplicitOnlineFlag,
-    isConnected: true,
+    isConnected,
     isExecuting,
     isPaused,
-    progress: Math.min(100, Math.max(0, toNumber(dto.progress, 0))),
-    timeRemaining: Math.max(0, toNumber(dto.timeRemaining, 0)),
-    fileStorage: Boolean(dto.fileStorage),
-    storageFilesFMT: String(dto.storageFilesFMT || '').trim(),
+    progress,
+    timeRemaining: Math.max(0, toNumber(dto.timeRemaining ?? dto.TimeRemaining, 0)),
+    fileStorage: Boolean(dto.fileStorage ?? dto.FileStorage),
+    storageFilesFMT: String(dto.storageFilesFMT ?? dto.StorageFilesFMT ?? '').trim(),
     position: {
-      x: toNumber(dto.position?.X ?? dto.position?.x, 0),
-      y: toNumber(dto.position?.Y ?? dto.position?.y, 0),
-      z: toNumber(dto.position?.Z ?? dto.position?.z, 0),
+      x: toNumber(pos.X ?? pos.x, 0),
+      y: toNumber(pos.Y ?? pos.y, 0),
+      z: toNumber(pos.Z ?? pos.z, 0),
     },
     dimensions: {
-      width: toNumber(dto.immutable?.width, 0),
-      length: toNumber(dto.immutable?.length, 0),
-      height: toNumber(dto.immutable?.height, 0),
+      width: toNumber(imm.width ?? imm.Width, 0),
+      length: toNumber(imm.length ?? imm.Length, 0),
+      height: toNumber(imm.height ?? imm.Height, 0),
     },
     light: {
-      hasLight: Boolean(dto.light?.hasLight),
-      rgbLight: Boolean(dto.light?.rgbLight),
+      hasLight: Boolean(lightObj.hasLight ?? lightObj.HasLight),
+      rgbLight: Boolean(lightObj.rgbLight ?? lightObj.RgbLight),
     },
-    extras: normalizeExtras(dto.Extras),
+    extras: normalizeExtras(dto.Extras ?? dto.extras),
   }
 }
 
@@ -144,12 +159,17 @@ export function normalizeMachine(rawInput) {
  * - Single object (from UpdateCNCData): upserts into list by uniqueKey
  */
 export function applyPrintersPayload(prev, payload) {
-  if (Array.isArray(payload)) {
-    const parsed = payload.map(normalizeMachine).filter(Boolean)
-    return parsed
+  let resolved = payload
+  if (typeof resolved === 'string') {
+    resolved = safeParseObject(resolved)
+    if (!resolved) return prev
   }
 
-  const single = normalizeMachine(payload)
+  if (Array.isArray(resolved)) {
+    return resolved.map(normalizeMachine).filter(Boolean)
+  }
+
+  const single = normalizeMachine(resolved)
   if (!single) return prev
 
   const idx = prev.findIndex((m) => m.uniqueKey === single.uniqueKey)
@@ -235,11 +255,18 @@ export function normalizeLogEntry(raw) {
 }
 
 export function getMachineStatus(machine) {
-  if (!machine) return 'offline'
-  if (machine.isExecuting) return 'printing'
+  if (!machine || !machine.isConnected) return 'offline'
   if (machine.isPaused) return 'paused'
-  if (machine.isConnected) return 'online'
-  return 'offline'
+  if (machine.isExecuting) return 'printing'
+  return 'online'
+}
+
+export function formatProgress(value) {
+  const num = Math.min(100, Math.max(0, toNumber(value, 0)))
+  if (num === 0 || num === 100 || Number.isInteger(num)) {
+    return `${Math.round(num)}%`
+  }
+  return `${num.toFixed(1)}%`
 }
 
 export function formatDuration(seconds, labels = { h: 'h', m: 'm' }) {

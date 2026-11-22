@@ -103,9 +103,7 @@ func (CNC_M *CNCManager) Connect(conData ConnectionData) error {
 	if index, find := CNC_M.findByConnectionData(conData); find {
 		select {
 		case <-CNC_M.CNC_Machines[index].IsClose:
-			return CNC_M.reconect(index)
-		case <-CNC_M.CNC_Machines[index].IsConnecting:
-			return errors.New("CNC connecting now. Wait.")
+			return CNC_M.Reconnect(CNC_M.CNC_Machines[index].GetDTO().UniqueKey)
 		default:
 			return errors.New("CNC is already connected")
 		}
@@ -242,39 +240,26 @@ func (CNC_M *CNCManager) ExecuteTask(key string, byteFile []byte) error {
 	return nil
 }
 
-func (CNC_M *CNCManager) reconect(index int) error {
-	cnc := CNC_M.CNC_Machines[index]
-	err := cnc.Reconnect()
-	if err != nil {
-		return err
-	}
-	err = cnc.InitDevice()
-	if err != nil {
-		return err
-	}
-	CNC_M.StartCNC(cnc)
-
-	return nil
-}
-
 func (CNC_M *CNCManager) Reconnect(uniqueKey string) error {
 
 	if ind, ok := CNC_M.findByKey(uniqueKey); ok {
 		select {
 		case <-CNC_M.CNC_Machines[ind].IsClose:
-			return CNC_M.reconect(ind)
+			cnc := CNC_M.CNC_Machines[ind]
+			err := cnc.Connect()
+			if err != nil {
+				return err
+			}
+			err = cnc.InitDevice()
+			if err != nil {
+				return err
+			}
+			CNC_M.StartCNC(cnc)
+			return nil
 		default:
 			return errors.New("the device is already connect")
 		}
 	}
-
-	// if DTO := CNC_M.DataBase.FindByKey(uniqueKey); DTO != nil {
-	// 	Con := ConnectionData{}
-	// 	Con.ConnectionData = DTO.ConnectionData
-	// 	Con.TypeOfConnection = DTO.ConnectionType
-	// 	Con.UniqueKey = uniqueKey
-	// 	return CNC_M.Connect(Con)
-	// }
 
 	return errors.New("the device not found")
 }

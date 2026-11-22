@@ -1,7 +1,6 @@
 package Connectors
 
 import (
-	"fmt"
 	"io"
 	"sync"
 )

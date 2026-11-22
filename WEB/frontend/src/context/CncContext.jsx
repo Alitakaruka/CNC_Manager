@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CncContext } from './useCnc'
 import wsClient from '../api/wsClient'
 import { requestMachines, requestRegistry } from '../api/cncApi'
@@ -7,20 +7,21 @@ import {
   normalizeLogEntry,
   normalizeMachine,
   normalizeRegistryPayload,
+  safeParseObject,
 } from '../api/normalizers'
 
 const MAX_LOGS = 500
+const STALE_ONLINE_SUPPRESS_MS = 600
+const DISCONNECT_SYNC_DELAY_MS = 150
+const EMPTY_RECONNECT_WAIT_MS = 300
 
 export function CncProvider({ children }) {
   const [wsConnected, setWsConnected] = useState(wsClient.isConnected)
   const [wsUrl, setWsUrl] = useState(wsClient.url)
 
-  const [rawMachines, setRawMachines] = useState([])
+  const [machines, setMachines] = useState([])
   const [machinesLoading, setMachinesLoading] = useState(true)
   const [selectedKey, setSelectedKey] = useState(null)
-
-  const [offlineKeys, setOfflineKeys] = useState(() => new Set())
-  const [offlineNames, setOfflineNames] = useState(() => new Set())
 
   const [registry, setRegistry] = useState([])
   const [registryLoading, setRegistryLoading] = useState(false)
@@ -37,43 +38,19 @@ export function CncProvider({ children }) {
   })
   const [logs, setLogs] = useState([])
 
-  const markMachineOffline = useCallback((uniqueKey, name = '') => {
-    if (uniqueKey) {
-      setOfflineKeys((prev) => {
-        if (prev.has(uniqueKey)) return prev
-        const next = new Set(prev)
-        next.add(uniqueKey)
-        return next
-      })
-    }
-    const normName = String(name || '').trim().toLowerCase()
-    if (normName) {
-      setOfflineNames((prev) => {
-        if (prev.has(normName)) return prev
-        const next = new Set(prev)
-        next.add(normName)
-        return next
-      })
-    }
-  }, [])
+  const recentOfflineRef = useRef(new Map())
+  const syncTimerRef = useRef(null)
+  const emptyCheckTimerRef = useRef(null)
+  const printersSeqRef = useRef(0)
+  const wasClosedRef = useRef(false)
 
-  const markMachineOnline = useCallback((uniqueKey, name = '') => {
-    if (uniqueKey) {
-      setOfflineKeys((prev) => {
-        if (!prev.has(uniqueKey)) return prev
-        const next = new Set(prev)
-        next.delete(uniqueKey)
-        return next
-      })
-    }
-    const normName = String(name || '').trim().toLowerCase()
-    if (normName) {
-      setOfflineNames((prev) => {
-        if (!prev.has(normName)) return prev
-        const next = new Set(prev)
-        next.delete(normName)
-        return next
-      })
+  const syncMachines = useCallback(async () => {
+    if (!wsClient.isConnected) return false
+    try {
+      await requestMachines()
+      return true
+    } catch {
+      return false
     }
   }, [])
 
@@ -92,6 +69,102 @@ export function CncProvider({ children }) {
       setMachinesLoading(false)
     }
   }, [])
+
+  const scheduleSyncMachines = useCallback(
+    (delayMs = DISCONNECT_SYNC_DELAY_MS) => {
+      clearTimeout(syncTimerRef.current)
+      syncTimerRef.current = setTimeout(() => {
+        syncTimerRef.current = null
+        syncMachines()
+      }, delayMs)
+    },
+    [syncMachines]
+  )
+
+  const clearOfflineSuppression = useCallback((uniqueKey = '', name = '') => {
+    if (uniqueKey) {
+      recentOfflineRef.current.delete(`key:${uniqueKey}`)
+    }
+    const normName = String(name || '').trim().toLowerCase()
+    if (normName) {
+      recentOfflineRef.current.delete(`name:${normName}`)
+    }
+  }, [])
+
+  const isRecentlyClosed = useCallback((uniqueKey = '', name = '') => {
+    const now = Date.now()
+    const check = (mapKey) => {
+      const expiresAt = recentOfflineRef.current.get(mapKey)
+      if (!expiresAt) return false
+      if (expiresAt <= now) {
+        recentOfflineRef.current.delete(mapKey)
+        return false
+      }
+      return true
+    }
+
+    if (uniqueKey && check(`key:${uniqueKey}`)) return true
+    const normName = String(name || '').trim().toLowerCase()
+    if (normName && check(`name:${normName}`)) return true
+    return false
+  }, [])
+
+  const markMachineOffline = useCallback(
+    (uniqueKey = '', name = '') => {
+      const expiresAt = Date.now() + STALE_ONLINE_SUPPRESS_MS
+      const normName = String(name || '').trim().toLowerCase()
+
+      if (uniqueKey) {
+        recentOfflineRef.current.set(`key:${uniqueKey}`, expiresAt)
+      }
+      if (normName) {
+        recentOfflineRef.current.set(`name:${normName}`, expiresAt)
+      }
+
+      setMachines((prev) => {
+        let changed = false
+        const next = prev.map((machine) => {
+          const matchesKey = uniqueKey && machine.uniqueKey === uniqueKey
+          const matchesName =
+            normName && machine.name.trim().toLowerCase() === normName
+          if (!matchesKey && !matchesName) return machine
+
+          // Also suppress stale updates by the other identifier
+          if (machine.uniqueKey) {
+            recentOfflineRef.current.set(`key:${machine.uniqueKey}`, expiresAt)
+          }
+          if (machine.name) {
+            recentOfflineRef.current.set(
+              `name:${machine.name.trim().toLowerCase()}`,
+              expiresAt
+            )
+          }
+
+          if (
+            !machine.isConnected &&
+            !machine.isExecuting &&
+            !machine.isPaused &&
+            machine.progress === 0
+          ) {
+            return machine
+          }
+
+          changed = true
+          return {
+            ...machine,
+            isConnected: false,
+            isExecuting: false,
+            isPaused: false,
+            progress: 0,
+          }
+        })
+        return changed ? next : prev
+      })
+
+      scheduleSyncMachines(DISCONNECT_SYNC_DELAY_MS)
+    },
+    [scheduleSyncMachines]
+  )
 
   const refreshRegistry = useCallback(async () => {
     if (!wsClient.isConnected) {
@@ -114,15 +187,65 @@ export function CncProvider({ children }) {
   }, [])
 
   useEffect(() => {
-    wsClient.connect()
+    const handlePrintersPayload = (payload) => {
+      printersSeqRef.current += 1
+      clearTimeout(emptyCheckTimerRef.current)
+      setMachinesLoading(false)
+
+      const resolved = typeof payload === 'string' ? safeParseObject(payload) : payload
+
+      // Array snapshots (GetMachines / UpdateTable) are authoritative
+      if (Array.isArray(resolved)) {
+        setMachines((prev) => {
+          const next = applyPrintersPayload(prev, resolved)
+          for (const m of next) {
+            if (m.isConnected) {
+              clearOfflineSuppression(m.uniqueKey, m.name)
+            }
+          }
+          return next
+        })
+        return
+      }
+
+      // Single-machine push (UpdateCNCData): guard against the stale Connected:true
+      // frame emitted by CloseConnection's WriteLog right before Connected=false
+      const single = normalizeMachine(resolved)
+      if (!single) return
+      if (single.isConnected && isRecentlyClosed(single.uniqueKey, single.name)) {
+        return
+      }
+
+      setMachines((prev) => {
+        const idx = prev.findIndex((m) => m.uniqueKey === single.uniqueKey)
+        if (idx === -1) return [...prev, single]
+        const next = [...prev]
+        next[idx] = single
+        return next
+      })
+    }
 
     const offOpen = wsClient.on('open', ({ url }) => {
       setWsConnected(true)
       setWsUrl(url || wsClient.url)
-      refreshMachines()
+
+      const shouldClearIfEmpty = wasClosedRef.current
+      wasClosedRef.current = false
+      const seqBefore = printersSeqRef.current
+
+      refreshMachines().then((ok) => {
+        if (!ok || !shouldClearIfEmpty) return
+        clearTimeout(emptyCheckTimerRef.current)
+        emptyCheckTimerRef.current = setTimeout(() => {
+          if (printersSeqRef.current === seqBefore) {
+            setMachines([])
+          }
+        }, EMPTY_RECONNECT_WAIT_MS)
+      })
     })
 
     const offClose = wsClient.on('close', () => {
+      wasClosedRef.current = true
       setWsConnected(false)
     })
 
@@ -131,103 +254,87 @@ export function CncProvider({ children }) {
       setMachinesLoading(false)
     })
 
-    const offPrinters = wsClient.on('printers', (payload) => {
-      setMachinesLoading(false)
-      setRawMachines((prev) => applyPrintersPayload(prev, payload))
-
-      // Single-machine UpdateCNCData push only fires while the machine connection is alive
-      if (!Array.isArray(payload)) {
-        const single = normalizeMachine(payload)
-        if (single) {
-          markMachineOnline(single.uniqueKey, single.name)
-        }
-      }
-    })
+    const offPrinters = wsClient.on('printers', handlePrintersPayload)
+    const offPrinterUpdate = wsClient.on('printerUpdate', handlePrintersPayload)
 
     const offRegistry = wsClient.on('registry', (payload) => {
       setRegistryLoading(false)
       setRegistry(normalizeRegistryPayload(payload))
     })
 
-    const offStatus = wsClient.on('status', (data) => {
-      if (data && typeof data === 'object') {
+    const offStatus = wsClient.on('status', (raw) => {
+      const data = safeParseObject(raw)
+      if (data && !Array.isArray(data)) {
         setSystemStatus((prev) => ({ ...prev, ...data }))
       }
     })
 
-    const offInfo = wsClient.on('systemInfo', (data) => {
-      if (data && typeof data === 'object') {
+    const offInfo = wsClient.on('systemInfo', (raw) => {
+      const data = safeParseObject(raw)
+      if (data && !Array.isArray(data)) {
         setSystemInfo((prev) => ({ ...prev, ...data }))
       }
     })
 
     const offLog = wsClient.on('log', (raw) => {
-      const entry = normalizeLogEntry(raw)
+      const entry = normalizeLogEntry(safeParseObject(raw))
       if (!entry) return
 
-      // Track backend machine connection lifecycle from CNCCore logs
       if (entry.source && entry.source !== 'System') {
         const msgLower = entry.message.toLowerCase()
         if (msgLower.includes('the device was close')) {
           markMachineOffline('', entry.source)
-        } else if (
-          msgLower.includes('successfully connected') ||
-          msgLower === 'init!'
-        ) {
-          markMachineOnline('', entry.source)
+        } else if (msgLower.includes('successfully connected')) {
+          clearOfflineSuppression('', entry.source)
         }
       }
 
       setLogs((prev) => {
+        const isDuplicate = prev.some(
+          (item) =>
+            item.id === entry.id &&
+            item.timestamp.getTime() === entry.timestamp.getTime() &&
+            item.source === entry.source &&
+            item.message === entry.message
+        )
+        if (isDuplicate) return prev
+
         const next = [...prev, entry]
         return next.length > MAX_LOGS ? next.slice(-MAX_LOGS) : next
       })
     })
 
+    wsClient.connect()
+
+    let initTimeout = null
     if (wsClient.isConnected) {
       setWsConnected(true)
       setWsUrl(wsClient.url)
       refreshMachines()
     } else {
-      const initTimeout = setTimeout(() => setMachinesLoading(false), 3000)
-      return () => {
-        clearTimeout(initTimeout)
-        offOpen()
-        offClose()
-        offDisconnect()
-        offPrinters()
-        offRegistry()
-        offStatus()
-        offInfo()
-        offLog()
-      }
+      initTimeout = setTimeout(() => setMachinesLoading(false), 3000)
     }
 
     return () => {
+      clearTimeout(initTimeout)
+      clearTimeout(syncTimerRef.current)
+      clearTimeout(emptyCheckTimerRef.current)
       offOpen()
       offClose()
       offDisconnect()
       offPrinters()
+      offPrinterUpdate()
       offRegistry()
       offStatus()
       offInfo()
       offLog()
     }
-  }, [refreshMachines, markMachineOffline, markMachineOnline])
-
-  const machines = useMemo(
-    () =>
-      rawMachines.map((m) => {
-        if (m.hasExplicitOnlineFlag || m.isExecuting) {
-          return { ...m, isConnected: true }
-        }
-        const isMarkedOffline =
-          offlineKeys.has(m.uniqueKey) ||
-          (m.name && offlineNames.has(m.name.toLowerCase()))
-        return { ...m, isConnected: !isMarkedOffline }
-      }),
-    [rawMachines, offlineKeys, offlineNames]
-  )
+  }, [
+    refreshMachines,
+    markMachineOffline,
+    clearOfflineSuppression,
+    isRecentlyClosed,
+  ])
 
   const selectedMachine = useMemo(
     () => machines.find((m) => m.uniqueKey === selectedKey) || null,
@@ -249,10 +356,10 @@ export function CncProvider({ children }) {
       systemInfo,
       logs,
       refreshMachines,
+      syncMachines,
       refreshRegistry,
       clearLogs,
       markMachineOffline,
-      markMachineOnline,
     }),
     [
       wsConnected,
@@ -267,10 +374,10 @@ export function CncProvider({ children }) {
       systemInfo,
       logs,
       refreshMachines,
+      syncMachines,
       refreshRegistry,
       clearLogs,
       markMachineOffline,
-      markMachineOnline,
     ]
   )
 

@@ -10,7 +10,7 @@ import {
 import MachineIcon from './MachineIcon'
 import useCnc from '../context/useCnc'
 import useLocalization from '../context/useLocalization'
-import { formatDuration, getMachineStatus } from '../api/normalizers'
+import { formatDuration, formatProgress, getMachineStatus } from '../api/normalizers'
 
 const STATUS_STYLES = {
   online:
@@ -196,11 +196,11 @@ export default function MachinesTable({ onOpenConnect }) {
                     </td>
 
                     <td className="px-4 py-3">
-                      {machine.isExecuting ? (
+                      {machine.isExecuting || (machine.isConnected && machine.progress > 0) ? (
                         <div className="min-w-[120px] space-y-1">
                           <div className="flex items-center justify-between text-xs">
                             <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
-                              {Math.round(machine.progress)}%
+                              {formatProgress(machine.progress)}
                             </span>
                             {machine.timeRemaining > 0 && (
                               <span className="flex items-center gap-1 text-[11px] text-slate-400">
@@ -211,10 +211,19 @@ export default function MachinesTable({ onOpenConnect }) {
                           </div>
                           <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
                             <div
-                              className="h-full rounded-full bg-amber-500 transition-all duration-300"
+                              className="h-full rounded-full bg-amber-500 transition-[width] duration-150"
                               style={{ width: `${machine.progress}%` }}
                             />
                           </div>
+                          {(machine.extras?.nozzleTemp || machine.extras?.bedTemp) && (
+                            <div className="flex items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              <Thermometer className="h-3 w-3 text-orange-500 shrink-0" />
+                              <span>
+                                {machine.extras.nozzleTemp?.text ?? '—'}° /{' '}
+                                {machine.extras.bedTemp?.text ?? '—'}°
+                              </span>
+                            </div>
+                          )}
                         </div>
                       ) : machine.extras?.nozzleTemp || machine.extras?.bedTemp ? (
                         <div className="flex items-center gap-2 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">

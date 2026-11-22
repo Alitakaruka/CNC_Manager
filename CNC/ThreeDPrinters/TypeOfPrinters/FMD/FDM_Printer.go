@@ -42,7 +42,6 @@ func (FDM *FDMPrinterData) SetCore(core *CNC.CNCCore) {
 }
 
 func (FDM *FDMPrinterData) InitRealization() error {
-	FDM.Core.WriteLog(CNCService.LogLevelInformation, "Init!")
 	FDM.Fans = make(map[int]uint8)
 	return nil
 }
@@ -84,7 +83,6 @@ func (FDM *FDMPrinterData) CheckTemps() {
 func (P *FDMPrinterData) ExecuteTask(file []byte) {
 	P.Core.WriteLog(CNCService.LogLevelInformation, "start printing!")
 	data := strings.Split(string(file), "\n")
-	MaxCommands := len(data)
 	CurrentCommands := 0
 	for _, Data := range data {
 		select {
@@ -102,11 +100,9 @@ func (P *FDMPrinterData) ExecuteTask(file []byte) {
 				log.Println(err)
 			}
 			CurrentCommands++
-			P.Core.Progress = (float32(CurrentCommands) / float32(MaxCommands)) * 100
 			// fmt.Printf("P.Core.Progress: %v\n", P.Core.Progress)
 		}
 	}
-	P.Core.IsTaskEnd <- struct{}{}
 }
 
 // func SkipHeatingCommands(gcode string) string {
@@ -239,4 +235,5 @@ func (FDM *FDMPrinterData) ParseCommand(Prefix, dataStr string) {
 
 		}
 	}
+	FDM.Core.ModifyCharge()
 }

@@ -99,8 +99,10 @@ class WebSocketClient {
     const url = this.urlProvider()
     this.lastUrl = url
 
+    let socket
     try {
-      this.ws = new WebSocket(url)
+      socket = new WebSocket(url)
+      this.ws = socket
     } catch {
       this.scheduleReconnect()
       return
@@ -108,66 +110,30 @@ class WebSocketClient {
 
     clearTimeout(this.connectTimer)
     this.connectTimer = setTimeout(() => {
-      if (this.ws?.readyState === WebSocket.CONNECTING) {
+      if (this.ws === socket && socket.readyState === WebSocket.CONNECTING) {
         try {
-          this.ws.close()
+          socket.close()
         } catch {
           // ignore
         }
       }
     }, DEFAULT_CONNECT_TIMEOUT_MS)
 
-    this.ws.onopen = () => {
+    socket.onopen = () => {
+      if (this.ws !== socket) return
       clearTimeout(this.connectTimer)
       this.connected = true
       this.backoffMs = INITIAL_BACKOFF_MS
       this.emit('open', { url })
     }
 
-    this.ws.onmessage = (evt) => {
-      let msg
-      try {
-        msg = JSON.parse(evt.data)
-      } catch {
-        return
-      }
-
-      // Go backend GetRegistry broadcasts a raw JSON array of CNC_DTO items
-      if (Array.isArray(msg)) {
-        this.emit('registry', msg)
-        this.emit('message', msg)
-        return
-      }
-
-      if (!msg || typeof msg !== 'object') return
-
-      if (msg.type === 'ack' && msg.reqId) {
-        const entry = this.pending.get(msg.reqId)
-        if (entry) {
-          clearTimeout(entry.timeout)
-          this.pending.delete(msg.reqId)
-          entry.resolve(msg.data ?? { ok: true })
-        }
-        return
-      }
-
-      if (msg.type === 'error' && msg.reqId) {
-        const entry = this.pending.get(msg.reqId)
-        if (entry) {
-          clearTimeout(entry.timeout)
-          this.pending.delete(msg.reqId)
-          entry.reject(new Error(msg.message || 'WebSocket request error'))
-        }
-        return
-      }
-
-      this.emit('message', msg)
-      if (msg.type) {
-        this.emit(msg.type, msg.data ?? msg.message ?? null)
-      }
+    socket.onmessage = (evt) => {
+      if (this.ws !== socket) return
+      this.handleRawFrame(evt.data)
     }
 
-    this.ws.onclose = () => {
+    socket.onclose = () => {
+      if (this.ws !== socket) return
       clearTimeout(this.connectTimer)
       const wasConnected = this.connected
       this.connected = false
@@ -188,12 +154,93 @@ class WebSocketClient {
       this.scheduleReconnect()
     }
 
-    this.ws.onerror = () => {
+    socket.onerror = () => {
+      if (this.ws !== socket) return
       try {
-        this.ws?.close()
+        socket.close()
       } catch {
         // ignore
       }
+    }
+  }
+
+  handleRawFrame(rawData) {
+    if (typeof rawData !== 'string') return
+    const trimmed = rawData.trim()
+    if (!trimmed) return
+
+    try {
+      const parsed = JSON.parse(trimmed)
+      this.dispatchMessage(parsed)
+      return
+    } catch {
+      // Fallback: handle newline-delimited JSON frames if concatenated
+    }
+
+    const lines = trimmed.split('\n')
+    if (lines.length <= 1) return
+
+    for (const line of lines) {
+      const clean = line.trim()
+      if (!clean) continue
+      try {
+        const parsed = JSON.parse(clean)
+        this.dispatchMessage(parsed)
+      } catch {
+        // skip malformed line
+      }
+    }
+  }
+
+  dispatchMessage(msg) {
+    // Go backend GetRegistry broadcasts a raw JSON array of CNC_DTO items
+    if (Array.isArray(msg)) {
+      this.emit('registry', msg)
+      this.emit('message', msg)
+      return
+    }
+
+    if (!msg || typeof msg !== 'object') return
+
+    const type = msg.type || msg.Type || ''
+    const reqId = msg.reqId || msg.ReqId || ''
+
+    if (type === 'ack' && reqId) {
+      const entry = this.pending.get(reqId)
+      if (entry) {
+        clearTimeout(entry.timeout)
+        this.pending.delete(reqId)
+        entry.resolve(msg.data ?? msg.Data ?? { ok: true })
+      }
+      return
+    }
+
+    if (type === 'error' && reqId) {
+      const entry = this.pending.get(reqId)
+      if (entry) {
+        clearTimeout(entry.timeout)
+        this.pending.delete(reqId)
+        entry.reject(new Error(msg.message || msg.Message || 'WebSocket request error'))
+      }
+      return
+    }
+
+    this.emit('message', msg)
+
+    if (type) {
+      const payload =
+        msg.data !== undefined
+          ? msg.data
+          : msg.Data !== undefined
+            ? msg.Data
+            : (msg.message ?? msg.Message ?? null)
+      this.emit(type, payload)
+      return
+    }
+
+    // Direct CNC_DTO object without envelope
+    if (msg.uniqueKey || msg.UniqueKey) {
+      this.emit('printers', msg)
     }
   }
 

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Cable, Loader2, Network, Plug, Wifi } from 'lucide-react'
 import toast from 'react-hot-toast'
 import Modal from './Modal'
+import useCnc from '../context/useCnc'
 import useLocalization from '../context/useLocalization'
 import {
   CONNECTION_TYPES,
@@ -16,6 +17,7 @@ const TYPE_ICONS = {
 }
 
 export default function ConnectionModal({ open, onClose }) {
+  const { syncMachines } = useCnc()
   const { t } = useLocalization()
   const [type, setType] = useState('COM')
   const [address, setAddress] = useState('')
@@ -41,6 +43,7 @@ export default function ConnectionModal({ open, onClose }) {
         typeOfConnection: type,
         connectionData: address.trim(),
       })
+      syncMachines()
       toast.success(t('connection.success'))
       setAddress('')
       onClose?.()

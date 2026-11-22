@@ -22,7 +22,6 @@ var Machines = map[string]RealizeCNC{}
 const BaseTimeout = 11
 
 type RealizeCNC interface {
-	ExecuteTask(file []byte)
 	ParseCommand(Prefix, dataStr string)
 	InitRealization() error
 	GetJsonData() any
@@ -35,7 +34,7 @@ func (*noCopy) Lock()   {}
 func (*noCopy) Unlock() {}
 
 type CNCCore struct {
-	DTO CNC_DTO
+	dto CNC_DTO
 	_   noCopy
 
 	Realize RealizeCNC
@@ -43,6 +42,7 @@ type CNCCore struct {
 	ReceiveBuffer chan byte
 	commands      chan string
 
+	currentTask *CNCService.Task
 	// fileBytes   chan int
 	mutex       sync.RWMutex
 	watchDog    *CNCService.WatchDog
@@ -52,14 +52,18 @@ type CNCCore struct {
 	FileTransmitter2 *CNCService.FileTransmitter
 	FileTransmitter  *CNCService.Transmitter
 	LogFile          *os.File `json:"-"`
-	Progress         float32  `json:"_"`
 
 	//events
 	IsCharge     chan struct{}
 	IsClose      chan struct{}
 	IsTaskEnd    chan struct{}
-	IsConnecting chan struct{}
 	Logs         chan CNCService.Log
+
+	oldPosition struct {
+		X float32 `json:"X"`
+		Y float32 `json:"Y"`
+		Z float32 `json:"Z"`
+	}
 }
 
 func NewCNCCore() *CNCCore {
@@ -76,17 +80,17 @@ func NewCNCCore() *CNCCore {
 type CNC_DTO struct {
 	Extras any `json:"Extras"`
 
-	CNCName          string `json:"CNCName"`
-	CncType          string `json:"CncType"`
-	UniqueKey        string `json:"uniqueKey"`
-	IsWorking        bool   `json:"isWorking"`
-	ExecutingTask    bool   `json:"executingTask"`
-	TypeOfConnection string `json:"typeOfConnection"`
-	Progress         int    `json:"progress"`
-	TimeRemaining    int    `json:"timeRemaining"`
-	FileStorage      bool   `json:"fileStorage"`
-	StorageFilesFMT  string `json:"storageFilesFMT"`
+	CNCName          string  `json:"CNCName"`
+	CncType          string  `json:"CncType"`
+	UniqueKey        string  `json:"uniqueKey"`
+	ExecutingTask    bool    `json:"executingTask"`
+	TypeOfConnection string  `json:"typeOfConnection"`
+	Progress         float32 `json:"progress"`
+	TimeRemaining    int     `json:"timeRemaining"`
+	FileStorage      bool    `json:"fileStorage"`
+	StorageFilesFMT  string  `json:"storageFilesFMT"`
 	Device_Chip_Name string
+	TaskProgres      float32 `json:"taskProgres"`
 
 	Position struct {
 		X float32 `json:"X"`
@@ -110,61 +114,30 @@ type CNC_DTO struct {
 	} `json:"Flags"`
 }
 
-// type CNC_DTO struct {
-// 	Position struct {
-// 		X float32 `json:"X"`
-// 		Y float32 `json:"Y"`
-// 		Z float32 `json:"Z"`
-// 	} `json:"Position"`
-// 	Immutable struct {
-// 		Width  int `json:"Width"`
-// 		Length int `json:"Length"`
-// 		Height int `json:"Height"`
-// 	}
-// 	Flags struct {
-// 		Connected     bool `json:"Connected"`
-// 		ExecutingTask bool `json:"ExecutingTask"`
-// 	} `json:"Flags"`
-
-// 	Memory struct {
-// 		Buffer         uint32
-// 		FileStorageFMT string
-// 		FileStorage    bool
-// 	}
-// 	Switchable struct {
-// 		Timeout bool
-// 		Light   bool
-// 		RGB     bool
-// 	}
-
-// 	Device_Chip_Name    string `json:"-"`
-// 	TARGET_MACHINE_NAME string `json:"TARGET_MACHINE_NAME"`
-// 	MACHINE_TYPE        int    `json:"MACHINE_TYPE"`
-// 	FIRMWARE            string `json:"FIRMWARE"`
-// 	UniqueKey           string `json:"UniqueKey"`
-// 	ConnectionData      string `json:"ConnectionData"`
-// 	ConnectionType      string `json:"ConnectionType"`
-// }
-
 func (cnc *CNCCore) StartTask(file []byte) error {
 
-	// cntx, cancel := context.WithCancel(context.Background())
-	go func() {
+	setTasks := func(ex bool) {
 		cnc.mutex.Lock()
-		dto := cnc.GetDTO()
-		dto.Flags.IsExecutingTask = true
-		cnc.SetDTO(dto)
+		cnc.dto.Flags.IsExecutingTask = ex
 		cnc.mutex.Unlock()
-		cnc.Realize.ExecuteTask(file)
-	}()
-	time.Sleep(time.Millisecond * 10) //stub
-	go func() {
-		<-cnc.IsTaskEnd
-		cnc.WriteLog(CNCService.LogLevelInformation, "End of executing task!")
-		cnc.Progress = 100
-	}()
+	}
 
-	cnc.WriteLog(CNCService.LogLevelSuccess, "Task start!")
+	if cnc.currentTask != nil && !cnc.currentTask.IsExecuted() {
+		return errors.New("the task is already running")
+	}
+	cnc.currentTask = CNCService.NewTask(file)
+	chargeCh := cnc.currentTask.Start(cnc.SendMessage)
+	setTasks(true)
+	go func() {
+		for _ = range chargeCh {
+			cnc.mutex.Lock()
+			cnc.dto.Flags.Pause,
+				cnc.dto.Flags.IsExecutingTask,
+				cnc.dto.Progress = cnc.currentTask.GetState()
+			cnc.mutex.Unlock()
+			cnc.ModifyCharge()
+		}
+	}()
 	return nil
 }
 
@@ -173,8 +146,6 @@ func (cnc *CNCCore) CNCStart() {
 
 	go cnc.StartWatchcDog()
 	go cnc.CheckConnection_Async()
-	go cnc.PrepareCommands()
-	go cnc.readResponces()
 	go func() {
 		select {
 		case <-cnc.Connection.WaitClosed():
@@ -222,73 +193,60 @@ func (cnc *CNCCore) StartWatchcDog() {
 	}
 }
 
-func (cnc *CNCCore) InitDevice() error {
+func (cnc *CNCCore) startReadProcess() {
+	go cnc.readConnectionAsync()
+	go cnc.readResponces()
+	go cnc.prepareCommands()
+}
+
+func (cnc *CNCCore) InitDevice() (err error) {
 	cnc.transmitter = CNCService.NewTransmitter()
 	cnc.FileTransmitter = CNCService.NewTransmitter()
+
 	cnc.FileTransmitter.SetLimits(1, 1)
+	defer func() {
+		if err != nil {
+			cnc.CloseConnection(err.Error())
+		}
+	}()
 
-	go cnc.readConnectionAsync()
-	err := cnc.SendMessage([]byte(CNCService.EndOfData + CNCService.Identification + CNCService.EndOfData))
+	cnc.startReadProcess()
 
+	err = cnc.SendMessage([]byte(CNCService.EndOfData + CNCService.Identification + CNCService.EndOfData))
 	if err != nil {
 		return err
 	}
 
-	var Data []byte
-	stop := false
+	time.Sleep(time.Second * 5)
+	dto := cnc.GetDTO()
 
-	timeout := time.After(time.Second * 5)
-	for !stop {
-		select {
-		case <-time.After(time.Second * 2):
-			stop = true
-		case <-timeout:
-			stop = true
-		case b := <-cnc.ReceiveBuffer:
-			Data = append(Data, b)
-		}
-	}
-
-	res := string(Data)
-
-	if res == "" {
-		cnc.CloseConnection("the device did not respond to the request")
-		return errors.New("the device did not respond to the request")
-	}
-	commands := strings.Split(res, CNCService.EndOfData)
-	for _, comm := range commands {
-		cnc.parseCommand(comm)
-	}
-
-	// fmt.Println("Parce end!")
-	if cnc.DTO.CNCName == "" || cnc.DTO.CncType == "" {
-		cnc.CloseConnection("the device did not respond as expected")
+	if dto.CNCName == "" || dto.CncType == "" {
 		return errors.New("the device did not respond as expected")
 	}
 
-	if targer, ok := Machines[cnc.DTO.Device_Chip_Name]; !ok {
-		cnc.CloseConnection("the device dint register")
+	if targer, ok := Machines[dto.Device_Chip_Name]; !ok {
 		return errors.New("the device dint register")
 	} else {
-
-		cnc.ModifyCharge()
 		targer.SetCore(cnc)
 		cnc.Realize = targer
-		err := cnc.Realize.InitRealization() //todo это потом поправить
+		err = cnc.Realize.InitRealization() //todo это потом поправить
 		if err != nil {
-			cnc.CloseConnection(err.Error())
 			return err
 		}
+		cnc.dto.Flags.Connected = true
+		cnc.ModifyCharge()
 		// cnc.isInitEnd = true
 		return err
 	}
 }
 
 func (cnc *CNCCore) WriteLog(logLevel, Log string) {
-	if Log != "" {
-		Log = cnc.DTO.CNCName + ":" + Log
-		cnc.Logs <- CNCService.Log{Level: logLevel, Message: Log}
+	if Log == "" {
+		return
 	}
+	dto := cnc.GetDTO()
+	Log = dto.CNCName + ":" + Log
+	cnc.Logs <- CNCService.Log{Level: logLevel, Message: Log}
 	cnc.ModifyCharge()
 }
 
@@ -300,11 +258,13 @@ func (cnc *CNCCore) readConnectionAsync() {
 		if ex != nil {
 			cnc.WriteLog(CNCService.LogLevelError, ex.Error())
 			cnc.CloseConnection(ex.Error())
+			return
 		}
 
 		if cnc.watchDog != nil {
 			cnc.watchDog.Alive()
 		}
+
 		select {
 		case cnc.ReceiveBuffer <- Byte:
 
@@ -325,7 +285,7 @@ func (cnc *CNCCore) CheckConnection_Async() {
 		case <-cnc.IsClose:
 			return
 		case <-checker.C:
-			if cnc.DTO.Flags.IsExecutingTask {
+			if cnc.dto.Flags.IsExecutingTask {
 				continue
 			}
 			err := cnc.SendMessage([]byte(CNCService.EndOfData))
@@ -339,7 +299,7 @@ func (cnc *CNCCore) CheckConnection_Async() {
 
 func (cnc *CNCCore) CreateLogFile() {
 	var err error
-	cnc.LogFile, err = os.OpenFile(cnc.DTO.CNCName+".log",
+	cnc.LogFile, err = os.OpenFile(cnc.dto.CNCName+".log",
 		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
 		0666)
 	if err != nil {
@@ -358,15 +318,15 @@ func (cnc *CNCCore) LoadFileForWork(file []byte) error {
 }
 
 func (cnc *CNCCore) GetDTO() CNC_DTO {
-	return cnc.DTO
+	return cnc.dto
 }
 
-func (cnc *CNCCore) SetDTO(DTO CNC_DTO) {
-	cnc.DTO = DTO
+func (cnc *CNCCore) SetDTO(dto CNC_DTO) {
+	cnc.dto = dto
 }
 
-func (cnc *CNCCore) PrepareCommands() {
-	command := make([]byte, 128)
+func (cnc *CNCCore) prepareCommands() {
+	command := make([]byte, 0, 128)
 	for {
 		select {
 		case <-cnc.IsClose:
@@ -399,11 +359,10 @@ func (cnc *CNCCore) SendMessage(message []byte) error {
 	return nil
 }
 
-func (cnc *CNCCore) Reconnect() error {
+func (cnc *CNCCore) Connect() error {
 	// New chans
 	select {
 	case <-cnc.IsClose:
-		// cnc.Logs = make(chan CNCService.Log, 1024)
 		cnc.IsClose = make(chan struct{}, 1)
 		cnc.IsTaskEnd = make(chan struct{})
 		cnc.IsCharge = make(chan struct{})
@@ -414,7 +373,6 @@ func (cnc *CNCCore) Reconnect() error {
 	if err != nil {
 		return err
 	}
-	log.Println(cnc.DTO.CNCName + ": connection restored!")
 	return nil
 }
 
@@ -454,8 +412,7 @@ func Connect(typeOfConnection string, connectionData string) (*CNCCore, error) {
 		return nil, errors.New("undefined type of connection")
 	}
 
-	Core.DTO.TypeOfConnection = typeOfConnection
-	Core.DTO.TypeOfConnection = connectionData
+	Core.dto.TypeOfConnection = connectionData
 	err := Core.Connection.Connect()
 	if err != nil {
 		log.Println("Connection error:" + err.Error())
@@ -540,6 +497,36 @@ func (cnc *CNCCore) CreatePages(pg chan string, base64Str []byte) {
 	close(pg)
 }
 
+func (cnc *CNCCore) Pause() error {
+	cnc.currentTask.Pause()
+
+	if cnc.transmitter.Wait(cnc.transmitter.MaxBytes) {
+		cnc.WriteLog(CNCService.LogLevelError, "something wrong. MaxBytes more then MaxBytes")
+		return errors.New("something wrong. MaxBytes more then MaxBytes")
+	}
+	//save position
+	cnc.oldPosition = cnc.GetDTO().Position
+	return nil
+}
+
+func (cnc *CNCCore) Resume() error {
+	if cnc.currentTask == nil {
+		return errors.New("no have a task to resume")
+	}
+	isPause, _, _ := cnc.currentTask.GetState()
+	if cnc.currentTask == nil || !isPause {
+		return errors.New("the device is not paused")
+	}
+	cnc.currentTask.Resume()
+	return nil
+}
+
+func (cnc *CNCCore) StopTask() {
+	if cnc.currentTask != nil {
+		cnc.currentTask.Stop()
+	}
+}
+
 func (cnc *CNCCore) CloseConnection(cause string) {
 
 	cnc.mutex.Lock()
@@ -550,6 +537,7 @@ func (cnc *CNCCore) CloseConnection(cause string) {
 	default:
 
 	}
+	cnc.WriteLog(CNCService.LogLevelError, "The device was close!")
 	log.Printf("Connection closed. Cause: %v\n", cause)
 	cnc.Connection.Close()
 
@@ -559,8 +547,8 @@ func (cnc *CNCCore) CloseConnection(cause string) {
 	close(cnc.IsClose)
 	close(cnc.IsCharge)
 	close(cnc.IsTaskEnd)
-	cnc.Progress = 0
-	cnc.WriteLog(CNCService.LogLevelError, "The device was close!")
+	cnc.dto.Progress = 0.0
+	cnc.dto.Flags.Connected = false
 }
 
 func RegisterCNC(name string, f func() RealizeCNC) {
@@ -590,7 +578,7 @@ func (cnc *CNCCore) sendFilePage(Command string) {
 }
 
 func (cnc *CNCCore) parseCommand(Command string) {
-	copyDTO := cnc.GetDTO()
+	copydto := cnc.GetDTO()
 	Command, _ = strings.CutSuffix(Command, CNCService.EndOfData)
 	if len(Command) == 0 {
 		return
@@ -611,25 +599,25 @@ func (cnc *CNCCore) parseCommand(Command string) {
 
 	switch prefix {
 	case CNCService.DEVICE_CHIP_NAME:
-		copyDTO.Device_Chip_Name = dataStr
+		copydto.Device_Chip_Name = dataStr
 	case CNCService.MyName:
-		copyDTO.CNCName = dataStr
+		copydto.CNCName = dataStr
 	case CNCService.MyType:
-		copyDTO.CncType = dataStr
+		copydto.CncType = dataStr
 	case CNCService.MyPositionX:
-		copyDTO.Position.X = float32(dataF32)
+		copydto.Position.X = float32(dataF32)
 	case CNCService.MyPositionY:
-		copyDTO.Position.Y = float32(dataF32)
+		copydto.Position.Y = float32(dataF32)
 	case CNCService.MyPositionZ:
-		copyDTO.Position.Z = float32(dataF32)
+		copydto.Position.Z = float32(dataF32)
 	case CNCService.MyBufferLen:
 		cnc.transmitter.SetLimits(dataInt, dataInt)
 	case CNCService.MyWidth:
-		copyDTO.Immutable.Width = dataInt
+		copydto.Immutable.Width = dataInt
 	case CNCService.MyLength:
-		copyDTO.Immutable.Length = dataInt
+		copydto.Immutable.Length = dataInt
 	case CNCService.MyHeight:
-		copyDTO.Immutable.Height = dataInt
+		copydto.Immutable.Height = dataInt
 	case CNCService.Error:
 		cnc.WriteLog(CNCService.LogLevelError, dataStr)
 	case CNCService.Warning:
@@ -645,8 +633,8 @@ func (cnc *CNCCore) parseCommand(Command string) {
 			cnc.Realize.ParseCommand(prefix, dataStr)
 		}
 	}
-	if copyDTO != cnc.GetDTO() {
-		cnc.SetDTO(copyDTO)
+	if copydto != cnc.GetDTO() {
+		cnc.SetDTO(copydto)
 		cnc.ModifyCharge()
 	}
 }

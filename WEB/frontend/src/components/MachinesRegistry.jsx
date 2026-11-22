@@ -7,13 +7,7 @@ import { reconnectMachine } from '../api/cncApi'
 import MachineIcon from './MachineIcon'
 
 export default function MachinesRegistry() {
-  const {
-    registry,
-    registryLoading,
-    refreshRegistry,
-    wsConnected,
-    markMachineOnline,
-  } = useCnc()
+  const { registry, registryLoading, refreshRegistry, syncMachines, wsConnected } = useCnc()
   const { t } = useLocalization()
   const [busyKey, setBusyKey] = useState('')
 
@@ -31,7 +25,7 @@ export default function MachinesRegistry() {
     setBusyKey(row.uniqueKey)
     try {
       await reconnectMachine(row.uniqueKey)
-      markMachineOnline(row.uniqueKey, row.name)
+      syncMachines()
       toast.success(t('registry.connectSuccess'))
       await refreshRegistry()
     } catch (err) {

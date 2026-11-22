@@ -32,12 +32,31 @@ import {
 } from '../api/cncApi'
 import {
   formatDuration,
+  formatProgress,
   getAcceptedTaskExtensions,
   getMachineStatus,
   isFdmMachine,
 } from '../api/normalizers'
 
 const JOG_STEPS = [0.1, 1, 10, 50]
+
+const STATUS_STYLES = {
+  online:
+    'bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/30',
+  printing:
+    'bg-amber-50 text-amber-700 ring-amber-600/20 dark:bg-amber-500/10 dark:text-amber-300 dark:ring-amber-500/30',
+  paused:
+    'bg-sky-50 text-sky-700 ring-sky-600/20 dark:bg-sky-500/10 dark:text-sky-300 dark:ring-sky-500/30',
+  offline:
+    'bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-800 dark:text-slate-400 dark:ring-slate-600/30',
+}
+
+const DOT_STYLES = {
+  online: 'bg-emerald-500',
+  printing: 'bg-amber-500 animate-pulse',
+  paused: 'bg-sky-500',
+  offline: 'bg-slate-400',
+}
 
 function formatFileSize(bytes) {
   if (!bytes) return '0 B'
@@ -47,7 +66,7 @@ function formatFileSize(bytes) {
 }
 
 export default function DevicePanel({ machine, onClose }) {
-  const { wsConnected, markMachineOffline, markMachineOnline } = useCnc()
+  const { wsConnected, syncMachines, markMachineOffline } = useCnc()
   const { t } = useLocalization()
 
   const fileInputRef = useRef(null)
@@ -82,7 +101,7 @@ export default function DevicePanel({ machine, onClose }) {
     setIsReconnecting(true)
     try {
       await reconnectMachine(machine.uniqueKey)
-      markMachineOnline(machine.uniqueKey, machine.name)
+      syncMachines()
       toast.success(t('device.reconnected'))
     } catch (err) {
       toast.error(`${t('common.error')}: ${err.message}`)
@@ -122,6 +141,7 @@ export default function DevicePanel({ machine, onClose }) {
     setIsUploading(true)
     try {
       await executeTask(machine.uniqueKey, selectedFile)
+      syncMachines()
       toast.success(t('device.job.started'))
       clearSelectedFile()
     } catch (err) {
@@ -197,7 +217,10 @@ export default function DevicePanel({ machine, onClose }) {
               <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                 {machine.type || t('common.unknown')}
               </span>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${STATUS_STYLES[status]}`}
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${DOT_STYLES[status]}`} />
                 {t(`machines.status.${status}`)}
               </span>
             </div>
@@ -367,9 +390,9 @@ export default function DevicePanel({ machine, onClose }) {
           <div className="subpanel space-y-3">
             <div className="flex items-center justify-between">
               <h4 className="section-label">{t('device.job.title')}</h4>
-              {machine.isExecuting && (
+              {(machine.isExecuting || (machine.isConnected && machine.progress > 0)) && (
                 <span className="font-mono text-xs font-semibold text-amber-600 dark:text-amber-400">
-                  {Math.round(machine.progress)}%
+                  {formatProgress(machine.progress)}
                   {machine.timeRemaining > 0
                     ? ` · ${t('device.job.remaining')} ${formatDuration(machine.timeRemaining)}`
                     : ''}
@@ -377,10 +400,10 @@ export default function DevicePanel({ machine, onClose }) {
               )}
             </div>
 
-            {machine.isExecuting && (
+            {(machine.isExecuting || (machine.isConnected && machine.progress > 0)) && (
               <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-700">
                 <div
-                  className="h-full rounded-full bg-amber-500 transition-all duration-300"
+                  className="h-full rounded-full bg-amber-500 transition-[width] duration-150"
                   style={{ width: `${machine.progress}%` }}
                 />
               </div>

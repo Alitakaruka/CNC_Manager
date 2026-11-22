@@ -34,7 +34,6 @@ func (SLS *SLSPrinterData) InitRealization() error {
 	if err != nil {
 		return err
 	}
-	SLS.Core.WriteLog(CNCService.LogLevelInformation, "Init!")
 	// SLS.Fans = make(map[int]uint8)
 	return nil
 }
