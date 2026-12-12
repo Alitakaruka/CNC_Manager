@@ -1,5 +1,7 @@
 package CNCService
 
+import "time"
+
 const MaxLogsDefult = 100
 
 const (
@@ -10,7 +12,9 @@ const (
 )
 
 type Log struct {
-	Code    int
-	Level   string
-	Message string
+	Code        int
+	Level       string
+	Message     string
+	MachineCode string
+	time        time.Time
 }

@@ -21,22 +21,38 @@ export default function ConnectionModal({ open, onClose }) {
   const { t } = useLocalization()
   const [type, setType] = useState('COM')
   const [address, setAddress] = useState('')
+  const [validationError, setValidationError] = useState(null)
   const [submitting, setSubmitting] = useState(false)
 
   const handleTypeChange = (nextType) => {
     setType(nextType)
     setAddress('')
+    setValidationError(null)
+  }
+
+  const handleAddressChange = (e) => {
+    setAddress(e.target.value)
+    if (validationError) {
+      setValidationError(null)
+    }
+  }
+
+  const handleClose = () => {
+    setValidationError(null)
+    onClose?.()
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
 
-    const validationError = validateConnectionInput(type, address)
-    if (validationError) {
-      toast.error(t(`connection.errors.${validationError}`))
+    const errorKey = validateConnectionInput(type, address)
+    if (errorKey) {
+      setValidationError(errorKey)
+      toast.error(t(`connection.errors.${errorKey}`))
       return
     }
 
+    setValidationError(null)
     setSubmitting(true)
     try {
       await connectMachine({
@@ -57,7 +73,7 @@ export default function ConnectionModal({ open, onClose }) {
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={handleClose}
       title={t('connection.title')}
       subtitle={t('connection.subtitle')}
     >
@@ -100,15 +116,26 @@ export default function ConnectionModal({ open, onClose }) {
             id="cnc-connection-data"
             type="text"
             value={address}
-            onChange={(e) => setAddress(e.target.value)}
+            onChange={handleAddressChange}
             placeholder={t(`connection.types.${type}.placeholder`)}
-            className="input-field font-mono text-sm"
+            aria-invalid={Boolean(validationError)}
+            className={`input-field font-mono text-sm ${
+              validationError
+                ? 'border-rose-500 focus:border-rose-500 focus:ring-rose-500/20 dark:border-rose-500'
+                : ''
+            }`}
             autoFocus
             disabled={submitting}
           />
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {t(`connection.types.${type}.hint`)}
-          </p>
+          {validationError ? (
+            <p className="text-xs text-rose-600 dark:text-rose-400">
+              {t(`connection.errors.${validationError}`)}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {t(`connection.types.${type}.hint`)}
+            </p>
+          )}
         </div>
 
         <button

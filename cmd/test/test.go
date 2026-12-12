@@ -1,357 +1,208 @@
 package main
 
 import (
-	"bytes"
-	"compress/zlib"
+	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
-	"io"
-	"os"
+	"log"
 	"time"
 
-	serial "go.bug.st/serial"
+	klipper "CNCManager/cmd/test/Kllipper"
+	"CNCManager/cmd/test/Kllipper/sim"
 )
-
-const (
-	portName  = "/dev/ttyACM0"
-	baudRate  = 250000
-	chunkSize = 40
-)
-
-// Klipper CRC16-CCITT
-func crc16(data []byte) uint16 {
-	crc := uint16(0xffff)
-
-	for _, b := range data {
-		b ^= byte(crc)
-		b ^= (b & 0x0f) << 4
-
-		crc = (uint16(b) << 8) |
-			(crc >> 8)
-
-		crc ^= uint16(b >> 4)
-		crc ^= uint16(b) << 3
-	}
-
-	return crc
-}
-
-func encodeVLQ(v int64) []byte {
-	negative := v < 0
-
-	if negative {
-		v = -v
-	}
-
-	var groups []byte
-
-	groups = append(groups, byte(v&0x7f))
-	v >>= 7
-
-	for v > 0x3f {
-		groups = append(groups, byte(v&0x7f))
-		v >>= 7
-	}
-
-	groups = append(groups, byte(v&0x3f))
-
-	if negative {
-		groups[len(groups)-1] |= 0x40
-	}
-
-	// Reverse groups
-	out := make([]byte, len(groups))
-
-	for i := range groups {
-		out[i] = groups[len(groups)-1-i]
-
-		if i < len(groups)-1 {
-			out[i] |= 0x80
-		}
-	}
-
-	return out
-}
-
-func decodeVLQ(data []byte, pos *int) (int64, error) {
-	if *pos >= len(data) {
-		return 0, io.ErrUnexpectedEOF
-	}
-
-	b := data[*pos]
-	(*pos)++
-
-	negative := b&0x40 != 0
-	value := int64(b & 0x3f)
-
-	for b&0x80 != 0 {
-		if *pos >= len(data) {
-			return 0, io.ErrUnexpectedEOF
-		}
-
-		b = data[*pos]
-		(*pos)++
-
-		value = (value << 7) | int64(b&0x7f)
-	}
-
-	if negative {
-		value = -value
-	}
-
-	return value, nil
-}
-
-// Build Klipper message block
-func makePacket(seq byte, content []byte) []byte {
-	length := len(content) + 5
-
-	packet := make([]byte, 0, length)
-
-	packet = append(packet, byte(length))
-	packet = append(packet, 0x10|(seq&0x0f))
-	packet = append(packet, content...)
-
-	crc := crc16(packet)
-
-	// Klipper CRC: Big Endian
-	packet = append(packet, byte(crc>>8))
-	packet = append(packet, byte(crc))
-	packet = append(packet, 0x7e)
-
-	return packet
-}
-
-// Read and validate one Klipper packet
-func readPacket(p serial.Port) ([]byte, error) {
-	var first [1]byte
-
-	for {
-		_, err := io.ReadFull(p, first[:])
-		if err != nil {
-			return nil, err
-		}
-
-		// Optional leading sync byte
-		if first[0] == 0x7e {
-			continue
-		}
-
-		if first[0] < 5 || first[0] > 64 {
-			fmt.Printf("Skipping invalid length: %02X\n", first[0])
-			continue
-		}
-
-		break
-	}
-
-	packet := make([]byte, int(first[0]))
-	packet[0] = first[0]
-
-	_, err := io.ReadFull(p, packet[1:])
-	if err != nil {
-		return nil, err
-	}
-
-	if packet[len(packet)-1] != 0x7e {
-		return nil, fmt.Errorf(
-			"invalid sync: %02X, packet: % X",
-			packet[len(packet)-1], packet,
-		)
-	}
-
-	// CRC is stored in Big Endian
-	got := uint16(packet[len(packet)-3])<<8 |
-		uint16(packet[len(packet)-2])
-
-	expected := crc16(packet[:len(packet)-3])
-
-	if got != expected {
-		return nil, fmt.Errorf(
-			"CRC mismatch: got %04X expected %04X, packet: % X",
-			got, expected, packet,
-		)
-	}
-
-	return packet[2 : len(packet)-3], nil
-}
-
-// Send identify command and receive identify_response
-func requestIdentify(
-	p serial.Port,
-	seq byte,
-	offset int,
-) ([]byte, error) {
-
-	// identify command ID = 1
-	content := []byte{1}
-
-	content = append(content, encodeVLQ(int64(offset))...)
-	content = append(content, encodeVLQ(chunkSize)...)
-
-	packet := makePacket(seq, content)
-
-	fmt.Printf("TX: % X\n", packet)
-
-	_, err := p.Write(packet)
-	if err != nil {
-		return nil, err
-	}
-
-	for {
-		response, err := readPacket(p)
-		if err != nil {
-			return nil, err
-		}
-
-		fmt.Printf("RX: % X\n", response)
-
-		// ACK has empty content
-		if len(response) == 0 {
-			fmt.Println("ACK received")
-			continue
-		}
-
-		pos := 0
-
-		// identify_response ID = 0
-		id, err := decodeVLQ(response, &pos)
-		if err != nil {
-			continue
-		}
-
-		if id != 0 {
-			fmt.Printf("Unknown response ID: %d\n", id)
-			continue
-		}
-
-		respOffset, err := decodeVLQ(response, &pos)
-		if err != nil {
-			return nil, err
-		}
-
-		// Dynamic string length is VLQ encoded
-		dataLen, err := decodeVLQ(response, &pos)
-		if err != nil {
-			return nil, err
-		}
-
-		if dataLen < 0 || dataLen > int64(len(response)-pos) {
-			return nil, fmt.Errorf(
-				"invalid data length: %d", dataLen,
-			)
-		}
-
-		if respOffset != int64(offset) {
-			return nil, fmt.Errorf(
-				"offset mismatch: got %d expected %d",
-				respOffset, offset,
-			)
-		}
-
-		data := response[pos : pos+int(dataLen)]
-	
-		return data, nil
-	}
-}
 
 func main() {
-	ports, err := serial.GetPortsList()
-	if err != nil {
-		panic(err)
-	}
+	port := flag.String("port", "/dev/ttyACM0", "Serial port path")
+	baud := flag.Int("baud", klipper.DefaultBaudRate, "Serial baud rate")
+	useSim := flag.Bool("sim", false, "Run against built-in virtual Klipper MCU (no hardware needed)")
+	flag.Parse()
 
-	fmt.Printf("Available ports: %v\n", ports)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 
-	mode := &serial.Mode{
-		BaudRate: baudRate,
-		DataBits: 8,
-		Parity:   serial.NoParity,
-		StopBits: serial.OneStopBit,
-	}
-
-	port, err := serial.Open(portName, mode)
-	if err != nil {
-		panic(err)
-	}
-	defer port.Close()
-
-	port.SetReadTimeout(3 * time.Second)
-
-	fmt.Println("Connected:", portName)
-
-	var dictionary []byte
-	var seq byte
-
-	for {
-		offset := len(dictionary)
-
-		fmt.Printf(
-			"\nRequest identify offset=%d\n",
-			offset,
-		)
-
-		data, err := requestIdentify(
-			port,
-			seq,
-			offset,
-		)
-		if err != nil {
-			panic(err)
-		}
-
-		seq = (seq + 1) & 0x0f
-
-		fmt.Printf("Received %d bytes\n", len(data))
-
-		// Empty data means dictionary download completed
-		if len(data) == 0 {
-			break
-		}
-
-		dictionary = append(dictionary, data...)
-
-		fmt.Printf(
-			"Total dictionary: %d bytes\n",
-			len(dictionary),
-		)
-	}
-
-	fmt.Println("\nDecompressing dictionary...")
-
-	reader, err := zlib.NewReader(
-		bytes.NewReader(dictionary),
+	// 1. Подключение к реальному MCU или виртуальному симулятору.
+	var (
+		mcu *klipper.MCU
+		err error
 	)
+	if *useSim {
+		vmcu, verr := sim.New()
+		if verr != nil {
+			log.Fatalf("create virtual MCU: %v", verr)
+		}
+		defer vmcu.Close()
+		mcu, err = klipper.Connect(ctx, vmcu.Transport(),
+			klipper.WithAutoClockSync(time.Second),
+			klipper.WithOnShutdown(func(ev klipper.ShutdownEvent) {
+				log.Printf("[EVENT] MCU Shutdown: clock=%d reason=%q", ev.Clock, ev.Reason)
+			}),
+		)
+	} else {
+		mcu, err = klipper.OpenSerial(ctx, *port, *baud,
+			klipper.WithAutoClockSync(time.Second),
+			klipper.WithOnShutdown(func(ev klipper.ShutdownEvent) {
+				log.Printf("[EVENT] MCU Shutdown: clock=%d reason=%q", ev.Clock, ev.Reason)
+			}),
+		)
+	}
 	if err != nil {
-		panic(err)
+		log.Fatalf("connect MCU: %v", err)
 	}
+	defer mcu.Close()
 
-	jsonData, err := io.ReadAll(reader)
+	info := mcu.Info()
+	fmt.Printf("=== Connected to %s (Klipper %s, clock=%d Hz) ===\n", info.MCU, info.Version, info.ClockFreq)
+
+	// 2. Декларативное описание станка / принтера через Controller.
+	ctrl := klipper.NewController(mcu)
+
+	_, err = ctrl.AddAxis(klipper.AxisConfig{
+		Name:              "X",
+		StepPin:           "PE9",
+		DirPin:            "!PF1",
+		EnablePin:         "!PF2",
+		RotationDistance:  40, // 40 мм/оборот (GT2 20T)
+		Microsteps:        16, // 200*16 / 40 = 80 шагов/мм
+		MaxVelocity:       150,
+		MaxAccel:          1500,
+		EnableSoftLimits:  true,
+		MinPos:            0,
+		MaxPos:            250,
+		EndstopPin:        "^PA1",
+		HomingSpeed:       40,
+		HomingRetract:     5,
+		HomingSecondSpeed: 10,
+		HomePosition:      0,
+	})
+	must(err)
+
+	_, err = ctrl.AddAxis(klipper.AxisConfig{
+		Name:             "Y",
+		StepPin:          "PE11",
+		DirPin:           "PE8",
+		EnablePin:        "!PD7",
+		StepsPerMM:       80,
+		MaxVelocity:      150,
+		MaxAccel:         1500,
+		EnableSoftLimits: true,
+		MinPos:           0,
+		MaxPos:           250,
+		EndstopPin:       "^PA2",
+		HomingSpeed:      40,
+		HomePosition:     0,
+	})
+	must(err)
+
+	_, err = ctrl.AddAxis(klipper.AxisConfig{
+		Name:             "Z",
+		StepPin:          "PE13",
+		DirPin:           "PC2",
+		EnablePin:        "!PC0",
+		StepsPerMM:       400, // Трапецеидальный винт T8x8
+		MaxVelocity:      20,
+		MaxAccel:         200,
+		EnableSoftLimits: true,
+		MinPos:           0,
+		MaxPos:           120,
+		EndstopPin:       "^PA3",
+		HomingSpeed:      10,
+		HomePosition:     0,
+	})
+	must(err)
+
+	// Шпиндель (PWM с пересчётом в RPM).
+	spindle, err := ctrl.AddPWMOutput("spindle", klipper.PWMOutputConfig{
+		Pin:         "PB0",
+		HardwarePWM: true,
+		CycleTime:   time.Millisecond,
+		MaxRPM:      12000,
+	})
+	must(err)
+
+	// СОЖ / реле (дискретный выход).
+	coolant, err := ctrl.AddSwitch("coolant", klipper.DigitalOutConfig{
+		Pin:          "PD12",
+		DefaultValue: false,
+	})
+	must(err)
+
+	// Датчик температуры стола (NTC 100k) + PID-нагреватель стола.
+	bedSensor, err := ctrl.AddThermistor("bed_temp", klipper.ThermistorConfig{
+		Pin:            "PC1",
+		PullupResistor: 4700,
+		Beta:           3950,
+	})
+	must(err)
+
+	bedPWM, err := ctrl.AddPWMOutput("bed_pwm", klipper.PWMOutputConfig{
+		Pin:       "PD13",
+		CycleTime: 100 * time.Millisecond, // Soft PWM
+	})
+	must(err)
+
+	bedHeater, err := ctrl.AddHeater("bed", klipper.HeaterConfig{
+		Sensor:   bedSensor,
+		Output:   bedPWM,
+		MaxTempC: 110,
+	})
+	must(err)
+
+	// 3. Применение всей конфигурации одной транзакцией (allocate_oids -> config_* -> finalize_config).
+	must(ctrl.Init(ctx))
+	defer ctrl.Shutdown(context.Background())
+	fmt.Println("Controller initialized and MCU finalized.")
+
+	// 4. Парковка осей (аппаратный homing через Endstop + TRSync).
+	fmt.Println("\n--- Homing X, Y, Z ---")
+	must(ctrl.Home(ctx, "X", "Y", "Z"))
+	fmt.Printf("Homed positions: %v\n", ctrl.Position())
+
+	// 5. Включение шпинделя и СОЖ.
+	fmt.Println("\n--- Spindle & Coolant ---")
+	must(spindle.SetRPM(ctx, 6000)) // 50% от 12000 RPM
+	must(coolant.On(ctx))
+	fmt.Printf("Spindle: %.0f RPM (%.0f%%), Coolant: %v\n",
+		spindle.Status().RPM, spindle.Status().Percent, coolant.State())
+
+	// 6. Координированное плавное перемещение с трапецеидальным разгоном/торможением.
+	fmt.Println("\n--- Coordinated Trapezoidal Moves ---")
+	must(ctrl.MoveTo(ctx, klipper.MoveTarget{"X": 20, "Y": 15, "Z": 5}, 60))
+	must(ctrl.MoveBy(ctx, klipper.MoveTarget{"X": -5, "Y": 10}, 50))
+	fmt.Printf("Scheduled target positions: %v\n", ctrl.Position())
+	must(ctrl.WaitIdle(ctx))
+	fmt.Println("Motion complete.")
+
+	// 7. Установка целевой температуры PID-нагревателя.
+	fmt.Println("\n--- Heater Control ---")
+	must(bedHeater.SetTarget(60.0))
+	time.Sleep(100 * time.Millisecond)
+
+	// 8. Выполнение текстовых команд через ExecuteCommand (удобно для REST/WebSocket/CLI).
+	fmt.Println("\n--- Text Command API ---")
+	for _, cmd := range []string{"PWM spindle 25%", "SWITCH coolant OFF", "MOVE_REL Z=2 F=15"} {
+		res, err := ctrl.ExecuteCommand(ctx, cmd)
+		must(err)
+		fmt.Printf("  > %-22s => %s\n", cmd, res.Message)
+	}
+	must(ctrl.WaitIdle(ctx))
+
+	// 9. Снимок телеметрии в JSON (готов для отдачи на фронтенд).
+	fmt.Println("\n--- MachineStatus JSON Snapshot ---")
+	statusJSON, _ := json.MarshalIndent(ctrl.Status(), "", "  ")
+	fmt.Println(string(statusJSON))
+
+	// 10. Проверка аварийной остановки и восстановления.
+	fmt.Println("\n--- Emergency Stop & Recover ---")
+	must(ctrl.EmergencyStop(ctx))
+	time.Sleep(30 * time.Millisecond)
+	fmt.Printf("IsShutdown=%v, Reason=%v\n", mcu.IsShutdown(), mcu.ShutdownError())
+	must(ctrl.Recover(ctx))
+	fmt.Printf("After Recover: IsShutdown=%v\n", mcu.IsShutdown())
+}
+
+func must(err error) {
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
-
-	reader.Close()
-
-	var parsed any
-
-	if err := json.Unmarshal(jsonData, &parsed); err != nil {
-		panic(err)
-	}
-
-	err = os.WriteFile(
-		"klipper_dictionary.json",
-		jsonData,
-		0644,
-	)
-	if err != nil {
-		panic(err)
-	}
-
-	fmt.Println("\nSUCCESS!")
-	fmt.Println("Dictionary saved!")
-	fmt.Printf("Compressed size: %d bytes\n", len(dictionary))
-	fmt.Printf("JSON size: %d bytes\n", len(jsonData))
-	fmt.Println("\nDictionary:")
-	fmt.Println(string(jsonData))
 }

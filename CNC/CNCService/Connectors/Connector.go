@@ -1,6 +1,7 @@
 package Connectors
 
 import (
+	"context"
 	"io"
 	"sync"
 )
@@ -8,6 +9,7 @@ import (
 type CNCConnector interface {
 	Connect() error
 	Reconnect() error
+	ReadWithContext(ctx context.Context) []byte
 	io.ReadWriteCloser
 	WaitClosed() chan struct{}
 }
@@ -31,6 +33,7 @@ func (t *trackCloser) InitTracker(rwc io.ReadWriteCloser) {
 func (t *trackCloser) Read(p []byte) (int, error) {
 	t.Rmu.Lock()
 	n, err := t.ReadWriteCloser.Read(p)
+	// fmt.Printf("p: %v\n", string(p))
 	t.Rmu.Unlock()
 	return n, err
 }

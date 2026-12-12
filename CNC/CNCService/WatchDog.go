@@ -52,12 +52,18 @@ func (wd *WatchDog) Wait() chan struct{} {
 }
 
 func (wd *WatchDog) Alive() {
+	if wd == nil {
+		return
+	}
 	// log.Println(string(debug.Stack()))
 	// log.Println("alive")
 	wd.timer.Reset(time.Second * time.Duration(wd.ttl))
 }
 
 func (wd *WatchDog) Close() {
+	if wd == nil {
+		return
+	}
 	wd.Alive()
 	// wd.WG.Done()
 	if wd.stop != nil {

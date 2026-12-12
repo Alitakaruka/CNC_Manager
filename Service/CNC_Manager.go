@@ -12,6 +12,8 @@ import (
 	"log"
 	"strings"
 	"time"
+
+	usb "go.bug.st/serial"
 )
 
 type ConnectionData struct {
@@ -73,6 +75,25 @@ func (CNC_M *CNCManager) InitManager(sqlPath string) {
 	}()
 
 	CNC_M.DataBase.InitRepository(sqlPath)
+
+	serialPorts, err := usb.GetPortsList()
+
+	if err != nil {
+		log.Println(err)
+		return
+	}
+
+	for _, port := range serialPorts {
+		log.Printf("Try to connect: %s\n", port)
+		conData := ConnectionData{TypeOfConnection: "COM", ConnectionData: port}
+		go func() {
+			err := CNC_M.Connect(conData)
+			if err != nil {
+				log.Println(err)
+			}
+		}()
+	}
+
 	// machines := CNC_M.DataBase.GetAllMachines()
 	// for _, machine := range machines {
 	// 	machine := machine
@@ -129,7 +150,6 @@ func (CNC_M *CNCManager) Connect(conData ConnectionData) error {
 	CNC_M.CNC_Machines = append(CNC_M.CNC_Machines, newCNC)
 
 	CNC_M.StartCNC(newCNC)
-	newCNC.WriteLog(CNCService.LogLevelSuccess, "Successfully connected")
 
 	return nil
 }
@@ -284,13 +304,6 @@ func (CNC_M *CNCManager) GetJson() string {
 	return string(jsonData)
 }
 
-func getMachineTypeName(machineType int) string {
-	if name, ok := CNCService.MachinesTypes[machineType]; ok {
-		return name
-	}
-	return "Unknown"
-}
-
 func (CNC_M *CNCManager) GetLog() CNCService.Log {
 	return <-CNC_M.Logs
 }
@@ -309,7 +322,7 @@ func (CNC_M *CNCManager) SendGCode(GCode, Key string) error {
 			if val == "" {
 				continue
 			}
-			err := cnc.SendMessage([]byte(val + CNCService.EndOfData))
+			err := cnc.SendGCode([]byte(val))
 			if err != nil {
 				log.Println(err)
 			}

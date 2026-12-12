@@ -1,0 +1,25 @@
+package threedprinters
+
+import (
+	"CNCManager/CNC/CNCService"
+	AliPri "CNCManager/CNC/ThreeDPrinters/TypeOfPrinters/FMD/Alipri"
+	klipper "CNCManager/CNC/ThreeDPrinters/TypeOfPrinters/FMD/Klipper"
+	"CNCManager/CNC/ThreeDPrinters/TypeOfPrinters/FMD/Marlin"
+)
+
+func InitDeviceByCommand(command []byte) (CNCService.Heandles, bool) {
+	if AliPri.IsAlipriPackage(command) {
+		device := AliPri.AliPriDevice{}
+		return device.GetHeandles(), true
+	}
+	if Marlin.IsMarlinPackage(command) {
+		device := Marlin.MarlinDevice{}
+		return device.GetHeandles(), true
+	}
+	if klipper.IsKlipperPackage(command) {
+		device := klipper.KlipperDevice{}
+		return device.GetHeandles(), true
+	}
+
+	return CNCService.Heandles{}, false
+}

@@ -31,15 +31,15 @@ func (PS *CNCServer) InitServer(port, addr, sqlPath string, maxlogs int) {
 	PS.Hub = NewHub(maxlogs)
 	go PS.Hub.Run()
 
-	Service.InitPrinters()
+	// Service.InitPrinters()
 	PS.Manager.InitManager(sqlPath)
 	PS.mux = http.NewServeMux()
 	//fs := http.FS(ServerFile)
 	//PS.mux.Handle("/", http.FileServer(fs))
 	PS.mux.HandleFunc("/", mainHandled)
-	PS.mux.HandleFunc("/ws", PS.HandleWS)
-
-	//
+	PS.mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		ServeWs(PS.Hub, PS.WsCallBack, w, r)
+	})
 }
 
 func CatchPanic(context string) {
@@ -70,11 +70,6 @@ func mainHandled(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, "WEB/Server/files/index.html")
 }
 
-// WEB SOCKET ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-func (PS *CNCServer) HandleWS(w http.ResponseWriter, r *http.Request) {
-	ServeWs(PS.Hub, PS.WsCallBack, w, r)
-}
-
 func (PS *CNCServer) WsCallBack(client *Client, message []byte) {
 	Responce := PS.ExecuteWSMessage(message)
 	client.WriteMessage(Responce)
@@ -86,7 +81,7 @@ func (PS *CNCServer) ExecuteWSMessage(msg []byte) []byte {
 	if err != nil {
 		log.Println(err)
 	}
-	
+
 	switch WSmsg.Type {
 	case "connect":
 		return PS.connect(WSmsg)

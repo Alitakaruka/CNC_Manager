@@ -9,8 +9,8 @@ type Transmitter struct {
 	MaxBytes         int
 	mutex            sync.Mutex
 	cond             *sync.Cond
+	byCommands       bool
 	Commands         []int
-	strCommamds      []string //todo DEBUG
 }
 
 func (T *Transmitter) Trainsmit(bytes int) {
@@ -18,6 +18,10 @@ func (T *Transmitter) Trainsmit(bytes int) {
 	T.CurrentFreeBytes -= bytes
 	T.Commands = append(T.Commands, bytes)
 	T.mutex.Unlock()
+}
+
+func (T *Transmitter) ByCommands() bool {
+	return T.byCommands
 }
 
 func (T *Transmitter) Lock() {
@@ -42,8 +46,9 @@ func (T *Transmitter) ACK() {
 	T.mutex.Unlock()
 }
 
-func (T *Transmitter) SetLimits(MaxBytes, CurrentFreeBytes int) {
+func (T *Transmitter) SetLimits(MaxBytes, CurrentFreeBytes int, byCommands bool) {
 	T.mutex.Lock()
+	T.byCommands = true
 	T.MaxBytes = MaxBytes
 	T.CurrentFreeBytes = CurrentFreeBytes
 	T.mutex.Unlock()

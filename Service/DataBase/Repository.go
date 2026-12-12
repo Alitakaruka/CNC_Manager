@@ -2,10 +2,13 @@ package DataBase
 
 import (
 	"CNCManager/CNC"
+	"CNCManager/CNC/CNCService"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log"
+	"time"
 )
 
 type CNCRepository struct {
@@ -13,38 +16,43 @@ type CNCRepository struct {
 }
 
 func (PR *CNCRepository) InitRepository(sqlPath string) error {
-	db, ex := sql.Open("sqlite", "file:"+sqlPath)
-	if ex != nil {
+	db, err := sql.Open("sqlite", "file:"+sqlPath)
+	if err != nil {
 		PR.Db = nil
-		return ex
+		return err
 	}
-	if ex = db.Ping(); ex != nil {
+	if err = db.Ping(); err != nil {
 		PR.Db = nil
-		return ex
+		return err
 	}
 	log.Println("Connection to database successful")
 
-	res, ex := db.Prepare(`CREATE TABLE IF NOT EXISTS Machines(
+	_, err = db.Exec(`CREATE TABLE IF NOT errISTS Machines(
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	uniqueKey TEXT NOT NULL UNIQUE,
+	unique_key TEXT NOT NULL UNIQUE,
 	machineType 	 INTEGER NOT NULL,
 	chip  TEXT,
-	customName  TEXT,
 	connectionType   TEXT,
 	connectionData TEXT,
 	firmwate INTEGER)`)
 
-	if ex != nil {
-		log.Println(ex)
-		return ex
-	}
-	_, ex = res.Exec()
-
-	if ex != nil {
-		log.Println(ex)
+	if err != nil {
+		return err
 	}
 
-	res, ex = db.Prepare(`CREATE TABLE IF NOT EXISTS Settings(
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS Files (
+    id SERIAL PRIMARY KEY,
+	cnc_machine INTEGER REFERENCES Machines(id) 
+    filename VARCHAR(255),
+    content_type VARCHAR(100),
+    file_data BYTEA,
+    created_at TIMESTAMP DEFAULT NOW()
+	);`)
+	if err != nil {
+		return err
+	}
+
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS Settings(
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	deviceId INTEGER NOT NULL,
 	x_step_mm INTEGER,
@@ -54,15 +62,16 @@ func (PR *CNCRepository) InitRepository(sqlPath string) error {
 	z_offset  INTEGER
 	)`)
 
-	if ex != nil {
-		log.Println(ex)
-		return ex
+	if err != nil {
+		return err
 	}
-	_, ex = res.Exec()
 
-	if ex != nil {
-		log.Println(ex)
-	}
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS Logs(
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	cnc_machine INTEGER REFERENCES Machines(id)
+	log_level text,
+	log_text text
+	)`)
 	PR.Db = db
 	return nil
 }
@@ -97,6 +106,45 @@ func (PR *CNCRepository) AddMachine(cnc *CNC.CNCCore) error {
 		return err
 	}
 	return nil
+}
+
+func (PR *CNCRepository) GetLogs(uniqueKey string) ([]CNCService.Log, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rows, err := PR.Db.QueryContext(ctx,
+		`SELECT 
+	Logs.log_level,
+	Logs.log_text
+	FROM Machines
+	WHERE unique_key = (?)
+	LEFT JOIN Logs ON
+	Logs.cnc_machine = Machines.id`, uniqueKey)
+
+	result := make([]CNCService.Log, 0, 128)
+
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		log := CNCService.Log{}
+		err := rows.Scan(&log.Level, &log.Message)
+		if err != nil {
+			return result, err
+		}
+		result = append(result, log)
+	}
+	return result, nil
+}
+
+func (PR *CNCRepository) WriteLog(log CNCService.Log) error {
+	_, err := PR.Db.Exec(`INSERT OR IGNORE INTO Logs(
+		log_level,
+		log_text,
+		cnc_machine)
+		VALUES(?,?,?)`, log.Level, log.Message, log.MachineCode)
+	return err
 }
 
 // func (PR *CNCRepository) FindMachine(cnc *CNC.CNCCore) *CNC.CNC_DTO {
@@ -165,9 +213,9 @@ func (PR *CNCRepository) AddMachine(cnc *CNC.CNCCore) error {
 // 	return &DTO
 // }
 
-func (PR *CNCRepository) GetAllMachines() []CNC.CNC_DTO {
+func (PR *CNCRepository) GetAllMachines() []CNCService.CNC_DTO {
 
-	var result = make([]CNC.CNC_DTO, 0)
+	var result = make([]CNCService.CNC_DTO, 0)
 
 	if PR.Db == nil {
 		return result
@@ -201,7 +249,7 @@ func (PR *CNCRepository) GetAllMachines() []CNC.CNC_DTO {
 	// 	connectionData string
 	// }
 
-	dto := CNC.CNC_DTO{}
+	dto := CNCService.CNC_DTO{}
 
 	for rows.Next() {
 		err := rows.Scan(
