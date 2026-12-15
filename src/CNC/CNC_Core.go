@@ -177,7 +177,7 @@ func (cnc *CNCCore) InitDevice() (err error) {
 			if cnc.Transmitter != nil {
 				cnc.Transmitter.DeleteTransmittor()
 			}
-			cnc.Transmitter = CNCService.NewTransmitter(context.Background(), cnc.Connection, settings)
+			cnc.Transmitter = CNCService.NewTransmitter(cnc.Connection, settings)
 		},
 		SendMessage: cnc.SendMessage,
 		Close:       cnc.CloseConnection,
