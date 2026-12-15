@@ -2,6 +2,9 @@
 .DS_Store
 Thumbs.db
 
+#docker 
+Dockerfile
+
 # Editors/IDE
 .vscode/
 .idea/
@@ -17,10 +20,14 @@ data/Logs.log
 data/
 
 # Local databases and data dumps
+*.db
 data/*.db
 
 # Binaries/artifacts
 CNCManager64
+CNC_Manager
+cnc_manager
+__debug_bin*
 
 # Go
 bin/
@@ -34,14 +41,15 @@ coverage/
 *.dylib
 
 # Node / Frontend
-WEB/frontend/node_modules/
-WEB/frontend/dist/
-WEB/frontend/.vite/
-WEB/frontend/.cache/
-WEB/frontend/backups/
+node_modules/
+src/frontend/node_modules/
+src/frontend/dist/
+src/frontend/.vite/
+src/frontend/.cache/
+src/frontend/backups/
 
 # Env files (frontend)
-WEB/frontend/.env
-WEB/frontend/.env.*
+src/frontend/.env
+src/frontend/.env.*
 
 

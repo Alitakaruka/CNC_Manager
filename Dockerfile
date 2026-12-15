@@ -10,6 +10,6 @@ WORKDIR /app
 COPY . .
 RUN go mod download
 
-RUN go build -o cnc_manager ./cmd
+RUN go build -o cnc_manager ./src/cmd
 # указываем команду запуска
 CMD ["./cnc_manager"]

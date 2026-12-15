@@ -4,7 +4,6 @@ go 1.25.0
 
 require (
 	github.com/gorilla/websocket v1.5.3
-	github.com/tridentsx/go-usb v0.1.2
 	go.bug.st/serial v1.8.0
 	gopkg.in/yaml.v2 v2.4.0
 	modernc.org/sqlite v1.37.0
@@ -12,7 +11,6 @@ require (
 
 require (
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/ebitengine/purego v0.9.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/ncruces/go-strftime v0.1.9 // indirect

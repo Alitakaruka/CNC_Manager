@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"time"
 )
 
 func main() {
@@ -29,8 +30,16 @@ func main() {
 	fmt.Println("Type /quit to exit.")
 
 	go func() {
-		msg := []byte("G28\nG1 X10\n G1 Y20\n G1 Z10\n G28\n M115\n")
-		conn.Write(msg)
+		// msgs := strings.Split("M486 S0\nM486 ALD_-_20mm_Calibration_Cube.STL_id_0_copy_0\nM486 S-1\nM73 P0 R23\nM201 X1500 Y1500 Z100 E2000\nM203 X200 Y200 Z4 E45\nM204 P1500 R3000 T2000\nM205 X15.00 Y15.00 Z0.40 E2.00\nM205 J0.010\nM106 S0", "\n")
+
+		conn.Write([]byte("G28"))
+		time.Sleep(time.Millisecond * 10)
+		conn.Write([]byte("\n"))
+		// for _, msg := range msgs {
+
+		// 	conn.Write([]byte(msg + "\n"))
+		// 	time.Sleep(time.Second)
+		// }
 	}()
 	// Чтение входящих сообщений
 	go func() {
