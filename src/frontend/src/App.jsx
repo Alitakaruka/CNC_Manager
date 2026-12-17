@@ -7,32 +7,52 @@ import Header from './components/Header'
 import MachinesTable from './components/MachinesTable'
 import DevicePanel from './components/DevicePanel'
 import LogsPanel from './components/LogsPanel'
-import MachinesRegistry from './components/MachinesRegistry'
-import ConnectionModal from './components/ConnectionModal'
+import DeviceSettingsPage from './components/DeviceSettingsPage'
+import DeviceSettingsModal from './components/DeviceSettingsModal'
 
 function AppShell() {
   const [activeTab, setActiveTab] = useState('dashboard')
-  const [connectOpen, setConnectOpen] = useState(false)
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false)
+  const [editingMachine, setEditingMachine] = useState(null)
   const { selectedMachine, setSelectedKey } = useCnc()
+
+  const handleOpenAddDevice = () => {
+    setEditingMachine(null)
+    setSettingsModalOpen(true)
+  }
+
+  const handleOpenEditDevice = (machine) => {
+    setEditingMachine(machine)
+    setSettingsModalOpen(true)
+  }
+
+  const handleCloseModal = () => {
+    setSettingsModalOpen(false)
+    setEditingMachine(null)
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <Header
         activeTab={activeTab}
         onTabChange={setActiveTab}
-        onOpenConnect={() => setConnectOpen(true)}
+        onOpenAddDevice={handleOpenAddDevice}
       />
 
       <main className="mx-auto max-w-[1600px] px-4 py-5 sm:px-6">
         {activeTab === 'dashboard' ? (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             <div className="space-y-5 lg:col-span-8">
-              <MachinesTable onOpenConnect={() => setConnectOpen(true)} />
+              <MachinesTable
+                onOpenAddDevice={handleOpenAddDevice}
+                onEditDevice={handleOpenEditDevice}
+              />
               {selectedMachine && (
                 <DevicePanel
                   key={selectedMachine.uniqueKey}
                   machine={selectedMachine}
                   onClose={() => setSelectedKey(null)}
+                  onEditDevice={handleOpenEditDevice}
                 />
               )}
             </div>
@@ -41,11 +61,18 @@ function AppShell() {
             </div>
           </div>
         ) : (
-          <MachinesRegistry />
+          <DeviceSettingsPage
+            onAddDevice={handleOpenAddDevice}
+            onEditDevice={handleOpenEditDevice}
+          />
         )}
       </main>
 
-      <ConnectionModal open={connectOpen} onClose={() => setConnectOpen(false)} />
+      <DeviceSettingsModal
+        open={settingsModalOpen}
+        machine={editingMachine}
+        onClose={handleCloseModal}
+      />
     </div>
   )
 }

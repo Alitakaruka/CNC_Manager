@@ -284,9 +284,9 @@ class WebSocketClient {
   }
 
   dispatchMessage(msg) {
-    // Go backend GetRegistry broadcasts a raw JSON array of CNC_DTO items
+    // Handle raw JSON array of CNC_DTO items if sent without envelope
     if (Array.isArray(msg)) {
-      this.emit('registry', msg)
+      this.emit('printers', msg)
       this.emit('message', msg)
       return
     }

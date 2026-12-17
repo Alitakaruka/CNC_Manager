@@ -10,7 +10,9 @@ import {
   Home,
   Loader2,
   Pause,
+  Pencil,
   Play,
+  Plug,
   PowerOff,
   RotateCcw,
   Send,
@@ -18,6 +20,7 @@ import {
   Thermometer,
   Unplug,
   Upload,
+  WifiOff,
   X,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
@@ -27,6 +30,7 @@ import useLocalization from '../context/useLocalization'
 import {
   buildHomeGcode,
   buildMoveGcode,
+  connectMachine,
   disconnectMachine,
   executeTask,
   pauseTask,
@@ -70,7 +74,7 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
-export default function DevicePanel({ machine, onClose }) {
+export default function DevicePanel({ machine, onClose, onEditDevice }) {
   const { wsConnected, syncMachines, markMachineOffline } = useCnc()
   const { t } = useLocalization()
 
@@ -78,8 +82,7 @@ export default function DevicePanel({ machine, onClose }) {
   const [selectedFile, setSelectedFile] = useState(null)
   const [isUploading, setIsUploading] = useState(false)
   const [taskAction, setTaskAction] = useState(null)
-  const [isReconnecting, setIsReconnecting] = useState(false)
-  const [isDisconnecting, setIsDisconnecting] = useState(false)
+  const [connAction, setConnAction] = useState(null)
 
   const [stepMm, setStepMm] = useState(10)
   const [gcodeInput, setGcodeInput] = useState('')
@@ -92,7 +95,8 @@ export default function DevicePanel({ machine, onClose }) {
   const status = getMachineStatus(machine)
   const showThermal = isFdmMachine(machine)
   const acceptedExts = getAcceptedTaskExtensions(machine)
-  const disabled = !wsConnected
+  const wsDisabled = !wsConnected
+  const controlsDisabled = wsDisabled || !machine.isConnected
   const hasActiveTask = machine.isExecuting || machine.isPaused
   const showJobProgress =
     hasActiveTask || (machine.isConnected && !machine.isStopped && machine.progress > 0)
@@ -106,8 +110,21 @@ export default function DevicePanel({ machine, onClose }) {
     }
   }
 
+  const handleConnect = async () => {
+    setConnAction('connect')
+    try {
+      await connectMachine(machine.uniqueKey)
+      syncMachines()
+      toast.success(t('device.connected'))
+    } catch (err) {
+      toast.error(`${t('common.error')}: ${err.message}`)
+    } finally {
+      setConnAction(null)
+    }
+  }
+
   const handleReconnect = async () => {
-    setIsReconnecting(true)
+    setConnAction('reconnect')
     try {
       await reconnectMachine(machine.uniqueKey)
       syncMachines()
@@ -115,12 +132,12 @@ export default function DevicePanel({ machine, onClose }) {
     } catch (err) {
       toast.error(`${t('common.error')}: ${err.message}`)
     } finally {
-      setIsReconnecting(false)
+      setConnAction(null)
     }
   }
 
   const handleDisconnect = async () => {
-    setIsDisconnecting(true)
+    setConnAction('disconnect')
     try {
       await disconnectMachine(machine.uniqueKey)
       markMachineOffline(machine.uniqueKey, machine.name)
@@ -128,7 +145,7 @@ export default function DevicePanel({ machine, onClose }) {
     } catch (err) {
       toast.error(`${t('common.error')}: ${err.message}`)
     } finally {
-      setIsDisconnecting(false)
+      setConnAction(null)
     }
   }
 
@@ -255,7 +272,7 @@ export default function DevicePanel({ machine, onClose }) {
                 {t(`machines.status.${status}`)}
               </span>
             </div>
-            <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <button
                 type="button"
                 onClick={handleCopyKey}
@@ -265,10 +282,10 @@ export default function DevicePanel({ machine, onClose }) {
                 <span>{machine.uniqueKey}</span>
                 <Copy className="h-3 w-3" />
               </button>
-              {machine.chip && (
+              {machine.firmware && (
                 <>
                   <span>·</span>
-                  <span className="font-mono">{machine.chip}</span>
+                  <span className="font-mono">{machine.firmware}</span>
                 </>
               )}
               {machine.connection && (
@@ -281,38 +298,76 @@ export default function DevicePanel({ machine, onClose }) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleReconnect}
-            disabled={disabled || isReconnecting || isDisconnecting}
-            className="btn-secondary h-8 px-3 text-xs disabled:opacity-40"
-          >
-            {isReconnecting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RotateCcw className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {isReconnecting ? t('device.reconnecting') : t('device.reconnect')}
-            </span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {!machine.isConnected ? (
+            <button
+              type="button"
+              onClick={handleConnect}
+              disabled={wsDisabled || Boolean(connAction)}
+              className="btn-primary h-8 px-3 text-xs disabled:opacity-40"
+            >
+              {connAction === 'connect' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Plug className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {connAction === 'connect'
+                  ? t('device.connecting')
+                  : t('device.connect')}
+              </span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={handleReconnect}
+                disabled={wsDisabled || Boolean(connAction)}
+                className="btn-secondary h-8 px-3 text-xs disabled:opacity-40"
+              >
+                {connAction === 'reconnect' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {connAction === 'reconnect'
+                    ? t('device.reconnecting')
+                    : t('device.reconnect')}
+                </span>
+              </button>
 
-          <button
-            type="button"
-            onClick={handleDisconnect}
-            disabled={disabled || isDisconnecting || isReconnecting}
-            className="btn-danger h-8 px-3 text-xs disabled:opacity-40"
-          >
-            {isDisconnecting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Unplug className="h-3.5 w-3.5" />
-            )}
-            <span>
-              {isDisconnecting ? t('device.disconnecting') : t('device.disconnect')}
-            </span>
-          </button>
+              <button
+                type="button"
+                onClick={handleDisconnect}
+                disabled={wsDisabled || Boolean(connAction)}
+                className="btn-danger h-8 px-3 text-xs disabled:opacity-40"
+              >
+                {connAction === 'disconnect' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Unplug className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {connAction === 'disconnect'
+                    ? t('device.disconnecting')
+                    : t('device.disconnect')}
+                </span>
+              </button>
+            </>
+          )}
+
+          {onEditDevice && (
+            <button
+              type="button"
+              onClick={() => onEditDevice(machine)}
+              title={t('settingsPage.edit')}
+              className="btn-secondary h-8 px-2.5 text-xs"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t('device.settings')}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -324,6 +379,24 @@ export default function DevicePanel({ machine, onClose }) {
           </button>
         </div>
       </div>
+
+      {/* Offline Banner */}
+      {!machine.isConnected && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-300">
+          <div className="flex items-center gap-2">
+            <WifiOff className="h-3.5 w-3.5 text-slate-400" />
+            <span>{t('device.offlineHint')}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleConnect}
+            disabled={wsDisabled || Boolean(connAction)}
+            className="font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 disabled:opacity-40"
+          >
+            {connAction === 'connect' ? t('device.connecting') : t('device.connectNow')}
+          </button>
+        </div>
+      )}
 
       {/* Control Deck Body */}
       <div className="grid grid-cols-1 gap-5 p-5 xl:grid-cols-2">
@@ -455,7 +528,7 @@ export default function DevicePanel({ machine, onClose }) {
               accept={acceptedExts}
               onChange={handleFileChange}
               disabled={
-                disabled || !machine.isConnected || hasActiveTask || isUploading || Boolean(taskAction)
+                controlsDisabled || hasActiveTask || isUploading || Boolean(taskAction)
               }
               className="hidden"
             />
@@ -464,7 +537,7 @@ export default function DevicePanel({ machine, onClose }) {
               <label
                 htmlFor={`task-file-${machine.uniqueKey}`}
                 className={`flex flex-1 cursor-pointer items-center gap-2.5 rounded-xl border border-dashed border-slate-300 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-primary-400 hover:bg-primary-50/40 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-primary-500 ${
-                  disabled || !machine.isConnected || hasActiveTask || isUploading || Boolean(taskAction)
+                  controlsDisabled || hasActiveTask || isUploading || Boolean(taskAction)
                     ? 'pointer-events-none opacity-50'
                     : ''
                 }`}
@@ -498,8 +571,7 @@ export default function DevicePanel({ machine, onClose }) {
               type="button"
               onClick={handleStartTask}
               disabled={
-                disabled ||
-                !machine.isConnected ||
+                controlsDisabled ||
                 hasActiveTask ||
                 !selectedFile ||
                 isUploading ||
@@ -525,8 +597,7 @@ export default function DevicePanel({ machine, onClose }) {
                 type="button"
                 onClick={handlePauseTask}
                 disabled={
-                  disabled ||
-                  !machine.isConnected ||
+                  controlsDisabled ||
                   !machine.isExecuting ||
                   isUploading ||
                   Boolean(taskAction)
@@ -545,8 +616,7 @@ export default function DevicePanel({ machine, onClose }) {
                 type="button"
                 onClick={handleResumeTask}
                 disabled={
-                  disabled ||
-                  !machine.isConnected ||
+                  controlsDisabled ||
                   !machine.isPaused ||
                   isUploading ||
                   Boolean(taskAction)
@@ -565,8 +635,7 @@ export default function DevicePanel({ machine, onClose }) {
                 type="button"
                 onClick={handleStopTask}
                 disabled={
-                  disabled ||
-                  !machine.isConnected ||
+                  controlsDisabled ||
                   !hasActiveTask ||
                   isUploading ||
                   Boolean(taskAction)
@@ -615,7 +684,7 @@ export default function DevicePanel({ machine, onClose }) {
                 <div />
                 <button
                   type="button"
-                  disabled={disabled || isSending}
+                  disabled={controlsDisabled || isSending}
                   onClick={() => handleJog('Y', 1)}
                   className="jog-btn"
                   title={`Y+${stepMm}`}
@@ -627,7 +696,7 @@ export default function DevicePanel({ machine, onClose }) {
 
                 <button
                   type="button"
-                  disabled={disabled || isSending}
+                  disabled={controlsDisabled || isSending}
                   onClick={() => handleJog('X', -1)}
                   className="jog-btn"
                   title={`X-${stepMm}`}
@@ -637,7 +706,7 @@ export default function DevicePanel({ machine, onClose }) {
                 </button>
                 <button
                   type="button"
-                  disabled={disabled || isSending}
+                  disabled={controlsDisabled || isSending}
                   onClick={() => runCommand(buildHomeGcode('X Y'))}
                   className="jog-btn text-primary-600 dark:text-primary-400"
                   title="Home XY"
@@ -647,7 +716,7 @@ export default function DevicePanel({ machine, onClose }) {
                 </button>
                 <button
                   type="button"
-                  disabled={disabled || isSending}
+                  disabled={controlsDisabled || isSending}
                   onClick={() => handleJog('X', 1)}
                   className="jog-btn"
                   title={`X+${stepMm}`}
@@ -659,7 +728,7 @@ export default function DevicePanel({ machine, onClose }) {
                 <div />
                 <button
                   type="button"
-                  disabled={disabled || isSending}
+                  disabled={controlsDisabled || isSending}
                   onClick={() => handleJog('Y', -1)}
                   className="jog-btn"
                   title={`Y-${stepMm}`}
@@ -674,7 +743,7 @@ export default function DevicePanel({ machine, onClose }) {
               <div className="flex flex-col gap-1.5">
                 <button
                   type="button"
-                  disabled={disabled || isSending}
+                  disabled={controlsDisabled || isSending}
                   onClick={() => handleJog('Z', 1)}
                   className="jog-btn"
                   title={`Z+${stepMm}`}
@@ -684,7 +753,7 @@ export default function DevicePanel({ machine, onClose }) {
                 </button>
                 <button
                   type="button"
-                  disabled={disabled || isSending}
+                  disabled={controlsDisabled || isSending}
                   onClick={() => runCommand(buildHomeGcode('Z'))}
                   className="jog-btn text-primary-600 dark:text-primary-400"
                   title="Home Z"
@@ -694,7 +763,7 @@ export default function DevicePanel({ machine, onClose }) {
                 </button>
                 <button
                   type="button"
-                  disabled={disabled || isSending}
+                  disabled={controlsDisabled || isSending}
                   onClick={() => handleJog('Z', -1)}
                   className="jog-btn"
                   title={`Z-${stepMm}`}
@@ -709,7 +778,7 @@ export default function DevicePanel({ machine, onClose }) {
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={disabled || isSending}
+                disabled={controlsDisabled || isSending}
                 onClick={() => runCommand(buildHomeGcode())}
                 className="btn-secondary justify-center py-2 text-xs disabled:opacity-40"
               >
@@ -718,7 +787,7 @@ export default function DevicePanel({ machine, onClose }) {
               </button>
               <button
                 type="button"
-                disabled={disabled || isSending}
+                disabled={controlsDisabled || isSending}
                 onClick={() => runCommand('M18')}
                 className="btn-secondary justify-center py-2 text-xs text-rose-600 hover:bg-rose-50 hover:border-rose-200 dark:text-rose-400 dark:hover:bg-rose-950/40 disabled:opacity-40"
               >
@@ -736,12 +805,12 @@ export default function DevicePanel({ machine, onClose }) {
               onChange={(e) => setGcodeInput(e.target.value)}
               onKeyDown={handleGcodeKeyDown}
               placeholder={t('device.controls.gcodePlaceholder')}
-              disabled={disabled || isSending}
+              disabled={controlsDisabled || isSending}
               className="input-field h-9 font-mono text-xs"
             />
             <button
               type="submit"
-              disabled={disabled || !gcodeInput.trim() || isSending}
+              disabled={controlsDisabled || !gcodeInput.trim() || isSending}
               className="btn-primary h-9 shrink-0 px-3 text-xs disabled:opacity-40 disabled:pointer-events-none"
             >
               {isSending ? (

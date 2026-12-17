@@ -16,7 +16,7 @@ type CNC_DTO struct {
 	TimeRemaining    int     `json:"timeRemaining"`
 	FileStorage      bool    `json:"fileStorage"`
 	StorageFilesFMT  string  `json:"storageFilesFMT"`
-	Device_Chip_Name string
+	Firmware         string  `json:"firmware"`
 	TaskProgres      float32 `json:"taskProgres"`
 
 	Position struct {
@@ -61,7 +61,7 @@ type Heandles struct {
 
 type CoreHeandles struct {
 	DeviceACK      func()
-	ModifyCharge   func()
+	ModifyChange   func()
 	WriteLog       func(level, msg string)
 	InitTransitter func(settings TransmitterSettings)
 	SendMessage    func(message []byte) error

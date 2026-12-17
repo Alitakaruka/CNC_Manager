@@ -2,11 +2,11 @@ package Marlin
 
 import (
 	"CNCManager/src/CNC/CNCService"
-	"fmt"
 	"math"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var (
@@ -22,8 +22,10 @@ var (
 	// Matches M211 soft endstops max limits: Max: X235.00 Y235.00 Z250.00
 	softEndstopMaxRe = regexp.MustCompile(`Max:\s*X(-?\d+(?:\.\d+)?)\s+Y(-?\d+(?:\.\d+)?)\s+Z(-?\d+(?:\.\d+)?)`)
 
-	// Matches M27 SD progress: SD printing byte 12345/67890
-	sdProgressRe = regexp.MustCompile(`SD printing byte\s+(\d+)\s*/\s*(\d+)`)
+	// Matches M27 SD progress: "SD printing byte 12345/67890" (standard Marlin) or "M27 42" (MKS Robin)
+	sdProgressRe      = regexp.MustCompile(`SD printing byte\s+(\d+)\s*/\s*(\d+)`)
+	sdRobinProgressRe = regexp.MustCompile(`^M27\s+(\d+)$`)
+	sdRobinStateRe    = regexp.MustCompile(`(?i)^M997\s+(IDLE|PRINTING|PAUSE)\b`)
 
 	// Matches fan reports: "Fan 0: 255", "FAN0: 128", or "M106 P0 S255" / "M106 S200"
 	fanReportRe = regexp.MustCompile(`(?i)^fan\s*(\d+)\s*:\s*(\d+)`)
@@ -47,14 +49,17 @@ type parsedPosition struct {
 // ParseCommand parses a single response line received from a Marlin controller
 // and updates both MarlinDevice telemetry and CNC_DTO state.
 func (m *MarlinDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
-	// fmt.Printf("command: %v\n", command)
+	if dto != nil && dto.TypeOfConnection != "" {
+		m.rememberConnection(dto.TypeOfConnection)
+	}
 	line := normalizeLine(command)
 	if line == "" {
 		return
 	}
 
 	// Marlin may attach temperature or ADVANCED_OK data right after "ok ".
-	if isOK, rest := parseOKPrefix(line); isOK {
+	isOK, rest := parseOKPrefix(line)
+	if isOK {
 		m.ack()
 		if rest == "" {
 			return
@@ -74,6 +79,9 @@ func (m *MarlinDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 
 	if strings.HasPrefix(line, Error) || strings.HasPrefix(line, "!!") {
 		msg := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(line, Error), "!!"))
+		if isSDErrorText(msg) {
+			m.setSDError(msg)
+		}
 		m.writeLog(CNCService.LogLevelError, msg)
 		// m.ack()
 		return
@@ -124,6 +132,12 @@ func (m *MarlinDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 			m.applyFirmwareInfo(dto, fields)
 			m.notifyChanged()
 		}
+		return
+	}
+
+	if state, ok := parseRobinState(line); ok {
+		m.applyRobinState(dto, state)
+		m.notifyChanged()
 		return
 	}
 
@@ -220,25 +234,22 @@ func ParseByDto(dto *CNCService.CNC_DTO, command string) {
 }
 
 func normalizeLine(command string) string {
-	return strings.TrimSpace(strings.TrimRight(command, "\r\n"))
+	cleaned := strings.ReplaceAll(command, "\x00", "")
+	return strings.TrimSpace(strings.TrimRight(cleaned, "\r\n"))
 }
 
 // parseOKPrefix detects Marlin's "ok" acknowledgement and returns any trailing payload.
 func parseOKPrefix(line string) (bool, string) {
-
 	if line == BufferACK {
 		return true, ""
 	}
 	if strings.HasPrefix(line, BufferACK+" ") || strings.HasPrefix(line, BufferACK+"\t") {
 		return true, strings.TrimSpace(line[len(BufferACK):])
 	}
-	if strings.Contains(line, BufferACK) {
-		fmt.Printf("Строка:%v\n Байты:%v\n", line, []byte(line))
-		fmt.Println("Вот тебе и ошибка")
-		return true, line
+	// Some Marlin builds concatenate "ok" directly before a temperature payload (e.g. "okT:200.0 /200.0").
+	if strings.HasPrefix(line, BufferACK+"T:") || strings.HasPrefix(line, BufferACK+"T0:") {
+		return true, strings.TrimSpace(line[len(BufferACK):])
 	}
-
-	// fmt.Printf("is not ACK")
 	return false, line
 }
 
@@ -386,13 +397,13 @@ func parsePosition(line string) (parsedPosition, bool) {
 	return pos, hasX && hasY && hasZ
 }
 
-// parseSDStatus parses M27 SD print status responses.
+// parseSDStatus parses M27 SD print status responses (standard Marlin and MKS Robin).
 func parseSDStatus(line string) (printing bool, done bool, current uint64, total uint64, ok bool) {
 	if strings.Contains(line, NotSDPrinting) {
 		return false, false, 0, 0, true
 	}
 	if strings.Contains(line, DonePrintingFile) {
-		return false, true, 0, 0, true
+		return false, true, 100, 100, true
 	}
 	if m := sdProgressRe.FindStringSubmatch(line); len(m) == 3 {
 		cur, err1 := strconv.ParseUint(m[1], 10, 64)
@@ -401,7 +412,32 @@ func parseSDStatus(line string) (printing bool, done bool, current uint64, total
 			return true, false, cur, tot, true
 		}
 	}
+	if m := sdRobinProgressRe.FindStringSubmatch(line); len(m) == 2 {
+		pct, err := strconv.ParseUint(m[1], 10, 64)
+		if err == nil {
+			if pct >= 100 {
+				return false, true, 100, 100, true
+			}
+			return true, false, pct, 100, true
+		}
+	}
 	return false, false, 0, 0, false
+}
+
+// parseRobinState parses MKS Robin M997 status responses ("M997 IDLE", "M997 PRINTING", "M997 PAUSE").
+func parseRobinState(line string) (string, bool) {
+	m := sdRobinStateRe.FindStringSubmatch(line)
+	if len(m) != 2 {
+		return "", false
+	}
+	return strings.ToUpper(m[1]), true
+}
+
+func isSDErrorText(msg string) bool {
+	lower := strings.ToLower(msg)
+	return strings.Contains(lower, "sd init fail") ||
+		strings.Contains(lower, "no sd card") ||
+		strings.Contains(lower, "open failed")
 }
 
 // parseEndstop parses M119 endstop status lines like "x_min: open" or "z_min: TRIGGERED".
@@ -501,7 +537,8 @@ func (m *MarlinDevice) handleEcho(dto *CNCService.CNC_DTO, payload string) bool 
 		m.writeLog(CNCService.LogLevelWarning, payload)
 	case strings.Contains(payload, "Settings Stored"):
 		m.writeLog(CNCService.LogLevelSuccess, payload)
-	case strings.Contains(payload, "SD init fail") || strings.Contains(payload, "No SD card"):
+	case strings.Contains(payload, "SD init fail") || strings.Contains(payload, "No SD card") || strings.Contains(strings.ToLower(payload), "open failed"):
+		m.setSDError(payload)
 		m.writeLog(CNCService.LogLevelWarning, payload)
 	default:
 		m.writeLog(CNCService.LogLevelInformation, payload)
@@ -587,12 +624,87 @@ func (m *MarlinDevice) applyFirmwareInfo(dto *CNCService.CNC_DTO, fields map[str
 	applyFirmwareToDTO(dto, fields)
 }
 
-func (m *MarlinDevice) applySDStatus(dto *CNCService.CNC_DTO, printing, done bool, current, total uint64) {
+func (m *MarlinDevice) applyRobinState(dto *CNCService.CNC_DTO, state string) {
+	notifyDone := false
 	m.mut.Lock()
-	applySDStatusToDTO(dto, printing, done, current, total)
+	switch state {
+	case "PRINTING":
+		if m.sdPrinting {
+			m.sdSeenActive = true
+		}
+		if dto != nil {
+			dto.ExecutingTask = true
+			dto.Flags.IsExecutingTask = true
+			dto.Flags.Pause = false
+		}
+	case "PAUSE":
+		if m.sdPrinting {
+			m.sdSeenActive = true
+		}
+		if dto != nil {
+			dto.ExecutingTask = true
+			dto.Flags.IsExecutingTask = true
+			dto.Flags.Pause = true
+		}
+	case "IDLE":
+		if m.sdPrinting && (m.sdSeenActive || time.Since(m.sdStartedAt) >= sdStartGracePeriod) {
+			m.sdDone = true
+			m.sdProgress = 100
+			notifyDone = true
+		}
+		if dto != nil && !m.sdUploading {
+			dto.ExecutingTask = false
+			dto.Flags.IsExecutingTask = false
+			dto.Flags.Pause = false
+		}
+	}
 	m.mut.Unlock()
 
-	if done {
+	if notifyDone {
+		m.writeLog(CNCService.LogLevelSuccess, "SD print completed")
+	}
+}
+
+func (m *MarlinDevice) applySDStatus(dto *CNCService.CNC_DTO, printing, done bool, current, total uint64) {
+	notifyDone := false
+	m.mut.Lock()
+	if m.sdPrinting {
+		if printing {
+			m.sdSeenActive = true
+			if total > 0 {
+				progress := float32(float64(current) / float64(total) * 100.0)
+				if progress > 100 {
+					progress = 100
+				}
+				m.sdProgress = progress
+			}
+			applySDStatusToDTO(dto, true, false, current, total)
+		} else if done {
+			// Ignore stale "M27 100" from a previous job during the first seconds after M24.
+			if m.sdSeenActive || time.Since(m.sdStartedAt) >= sdStartGracePeriod {
+				m.sdDone = true
+				m.sdProgress = 100
+				notifyDone = true
+				applySDStatusToDTO(dto, false, true, 100, 100)
+			}
+		} else if m.sdSeenActive {
+			// Standard Marlin reports "Not SD printing" once the SD job finishes.
+			m.sdDone = true
+			m.sdProgress = 100
+			notifyDone = true
+			applySDStatusToDTO(dto, false, true, 100, 100)
+		}
+	} else if !m.sdUploading {
+		// On MKS Robin, M27 keeps returning the last percentage (e.g. "M27 5") even when IDLE;
+		// let M997 own the active/idle flags on Robin instead of flipping ExecutingTask back to true.
+		if !strings.Contains(strings.ToLower(m.Firmware.Name), "robin") {
+			applySDStatusToDTO(dto, printing, done, current, total)
+		}
+		notifyDone = done
+	}
+	m.mut.Unlock()
+
+	if notifyDone {
 		m.writeLog(CNCService.LogLevelSuccess, "SD print completed")
 	}
 }
@@ -647,13 +759,9 @@ func applyFirmwareToDTO(dto *CNCService.CNC_DTO, fields map[string]string) {
 	dto.Flags.IsMarlin = true
 
 	if fwName := fields["FIRMWARE_NAME"]; fwName != "" {
-		dto.Device_Chip_Name = fwName
+		dto.Firmware = fwName
 	}
-	if machine := fields["MACHINE_TYPE"]; machine != "" {
-		dto.CNCName = machine
-	} else if dto.CNCName == "" {
-		dto.CNCName = DefaultMachineName
-	}
+
 	if dto.CncType == "" {
 		dto.CncType = DefaultMachineType
 	}
@@ -730,8 +838,8 @@ func applyEchoToDTO(dto *CNCService.CNC_DTO, payload string) bool {
 		return true
 	case strings.HasPrefix(payload, "Marlin"):
 		dto.Flags.IsMarlin = true
-		if dto.Device_Chip_Name == "" {
-			dto.Device_Chip_Name = payload
+		if dto.Firmware == "" {
+			dto.Firmware = payload
 		}
 		if dto.CNCName == "" {
 			dto.CNCName = DefaultMachineName

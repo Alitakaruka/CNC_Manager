@@ -2,6 +2,7 @@ package Connectors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,31 +22,26 @@ type IPConnector struct {
 }
 
 func (C *IPConnector) Write(p []byte) (int, error) {
+	if C.conn == nil {
+		return C.trackCloser.Write(p)
+	}
+
+	C.Wmu.Lock()
+	defer C.Wmu.Unlock()
+
+	if err := C.conn.SetWriteDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		return 0, err
+	}
+	defer C.conn.SetWriteDeadline(time.Time{})
+
 	total := 0
-
 	for total < len(p) {
-		if err := C.conn.SetWriteDeadline(
-			time.Now().Add(100 * time.Millisecond),
-		); err != nil {
-			return total, err
-		}
-
 		n, err := C.conn.Write(p[total:])
 		total += n
-
-		if n > 0 && n != len(p) {
-			log.Println("Вот она ошибочка!")
-		}
 		if err != nil {
-			// Timeout игнорируем, продолжаем отправку.
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
-				continue
-			}
-
+			log.Printf("[IP-WRITE] error writing %d bytes: %v", len(p), err)
 			return total, err
 		}
-
-		// Защита от некорректной реализации Writer.
 		if n == 0 {
 			return total, io.ErrNoProgress
 		}
@@ -101,18 +97,36 @@ func NewIpConnector(Adress, port string) *IPConnector {
 }
 
 func (SC *IPConnector) Connect() error {
+	fmt.Printf("SC.Adress: %v\n", SC.Adress)
+	fmt.Printf("SC.Port: %v\n", SC.Port)
+
+	if strings.TrimSpace(SC.Adress) == "" {
+		return errors.New("empty adress")
+	}
+
 	if strings.Contains(SC.Adress, "ws:") {
 		return SC.ConnectWS()
 	}
 	ctx, cancale := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancale()
-	dialer := net.Dialer{}
+	dialer := net.Dialer{
+		KeepAliveConfig: net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     30 * time.Second,
+			Interval: 15 * time.Second,
+			Count:    12,
+		},
+	}
 	adr := SC.Adress + ":" + SC.Port
 	conn, err := dialer.DialContext(ctx, "tcp", adr)
 	if err != nil {
 		return err
 	}
+	if tcpConn, ok := conn.(*net.TCPConn); ok {
+		_ = tcpConn.SetNoDelay(true)
+	}
 	SC.conn = conn
+	fmt.Printf("conn: %v\n", conn)
 	SC.trackCloser.InitTracker(conn)
 	return nil
 }
@@ -150,6 +164,9 @@ func (SC *IPConnector) Reconnect() error {
 }
 func (SC *IPConnector) ReadWithContext(ctx context.Context) []byte {
 	result := make([]byte, 0, 1024)
+	if SC.conn == nil {
+		return result
+	}
 	buf := make([]byte, 128)
 	for {
 		SC.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))

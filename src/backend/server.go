@@ -12,7 +12,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-//go:embed files/index.html
+// go:embed files/index.html
 var ServerFile embed.FS
 
 type CNCServer struct {
@@ -34,8 +34,8 @@ func (PS *CNCServer) InitServer(port, addr, sqlPath string, maxlogs int) {
 	// Service.InitPrinters()
 	PS.Manager.InitManager(sqlPath)
 	PS.mux = http.NewServeMux()
-	//fs := http.FS(ServerFile)
-	//PS.mux.Handle("/", http.FileServer(fs))
+	// fs := http.FS(ServerFile)
+	// PS.mux.Handle("/", http.FileServer(fs))
 	PS.mux.HandleFunc("/", mainHandled)
 	PS.mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		ServeWs(PS.Hub, PS.WsCallBack, w, r)
@@ -82,9 +82,17 @@ func (PS *CNCServer) ExecuteWSMessage(msg []byte) []byte {
 		log.Println(err)
 	}
 
+	fmt.Printf("WSmsg.Type: %v\n", WSmsg.Type)
+	fmt.Printf("msg: %v\n", string(msg))
 	switch WSmsg.Type {
 	case "connect":
 		return PS.connect(WSmsg)
+	case "addDevice":
+		return PS.AddDevice(WSmsg)
+	case "updateDevice":
+		return PS.UpgradeDevice(WSmsg)
+	case "deleteDevice":
+		return PS.DeleteDevice(WSmsg)
 	case "disconnect":
 		return PS.disconnect(WSmsg)
 	case "reconnect":
@@ -128,7 +136,7 @@ func (PS *CNCServer) UpdateTable() {
 
 func (PS *CNCServer) UpdateTimer() {
 	for {
-		JsonData := PS.Manager.GetTimeCharge()
+		JsonData := PS.Manager.GetTimeChange()
 		dataSec := struct {
 			Uptime            string `json:"uptime"`
 			ActiveConnections int    `json:"activeConnections"`
@@ -166,11 +174,10 @@ func (PS *CNCServer) UpdateLogs() {
 }
 
 func (PS *CNCServer) connect(msg WSMessage) []byte {
-	con := cncmanager.ConnectionData{}
-	json.Unmarshal(msg.Data, &con)
-	err := PS.Manager.Connect(con.ConnectionData)
+	key := cncmanager.UniqueKey{}
+	json.Unmarshal(msg.Data, &key)
+	err := PS.Manager.Connect(key.Key)
 	if err != nil {
-		log.Printf("The device: %v, connected by %v, cant connected by reason: %v", con.ConnectionData, con.TypeOfConnection, err.Error())
 		return WEB_Socket_ERROR(msg.ReqId, err.Error())
 	}
 	return WEB_Socket_ACK(msg.ReqId, true)
@@ -244,7 +251,7 @@ func (PS *CNCServer) executeTask(msg WSMessage) []byte {
 		return WEB_Socket_ERROR(msg.ReqId, err.Error())
 	}
 
-	err = PS.Manager.ExecuteTask(task.UniqueKey, (task.FileData))
+	err = PS.Manager.ExecuteTask(task.UniqueKey, task.FileName, (task.FileData))
 	if err != nil {
 		return WEB_Socket_ERROR(msg.ReqId, err.Error())
 	}
@@ -262,14 +269,89 @@ func (PS *CNCServer) chargeTaskState(msg WSMessage, charge string) []byte {
 
 	switch charge {
 	case "pauseTask":
-		PS.Manager.PauseTask(dt.UniqueKey)
+		err = PS.Manager.PauseTask(dt.UniqueKey)
 	case "resumeTask":
-		PS.Manager.ResumeTask(dt.UniqueKey)
+		err = PS.Manager.ResumeTask(dt.UniqueKey)
 	case "stopTask":
-		PS.Manager.StopTask(dt.UniqueKey)
+		err = PS.Manager.StopTask(dt.UniqueKey)
 	}
 	if err != nil {
 		return WEB_Socket_ERROR(msg.ReqId, err.Error())
 	}
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) AddDevice(msg WSMessage) []byte {
+	data := struct {
+		CNCName          string `json:"CNCName"`
+		CncType          string `json:"CncType"`
+		TypeOfConnection string `json:"typeOfConnection"`
+		ConnectionMethod string `json:"connectionMethod"`
+		Firmware         string `json:"firmware"`
+		FileStorage      bool   `json:"fileStorage"`
+		StorageFilesFMT  string `json:"storageFilesFMT"`
+		Immutable        struct {
+			Width  int `json:"width"`
+			Length int `json:"length"`
+			Height int `json:"height"`
+		} `json:"immutable"`
+		Light struct {
+			HasLight bool `json:"hasLight"`
+			RgbLight bool `json:"rgbLight"`
+		} `json:"light"`
+	}{}
+	if err := json.Unmarshal(msg.Data, &data); err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	err := PS.Manager.AddDevice(data.CNCName, data.TypeOfConnection)
+	if err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) UpgradeDevice(msg WSMessage) []byte {
+	data := struct {
+		UniqueKey        string `json:"uniqueKey"`
+		CNCName          string `json:"CNCName"`
+		CncType          string `json:"CncType"`
+		TypeOfConnection string `json:"typeOfConnection"`
+		ConnectionMethod string `json:"connectionMethod"`
+		Firmware         string `json:"firmware"`
+		FileStorage      bool   `json:"fileStorage"`
+		StorageFilesFMT  string `json:"storageFilesFMT"`
+		Immutable        struct {
+			Width  int `json:"width"`
+			Length int `json:"length"`
+			Height int `json:"height"`
+		} `json:"immutable"`
+		Light struct {
+			HasLight bool `json:"hasLight"`
+			RgbLight bool `json:"rgbLight"`
+		} `json:"light"`
+	}{}
+	if err := json.Unmarshal(msg.Data, &data); err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	err := PS.Manager.UpgradeDevice(data.UniqueKey, data.TypeOfConnection)
+	if err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+
+	return WEB_Socket_ACK(msg.ReqId, true)
+}
+
+func (PS *CNCServer) DeleteDevice(msg WSMessage) []byte {
+	data := struct {
+		UniqueKey string `json:"uniqueKey"`
+	}{}
+	if err := json.Unmarshal(msg.Data, &data); err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+	if err := PS.Manager.DeleteDevice(data.UniqueKey); err != nil {
+		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	}
+
 	return WEB_Socket_ACK(msg.ReqId, true)
 }

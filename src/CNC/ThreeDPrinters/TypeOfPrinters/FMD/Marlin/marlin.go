@@ -4,10 +4,12 @@ import (
 	"CNCManager/src/CNC/CNCService"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -15,6 +17,16 @@ const (
 	MinTempNozzle = -14
 	MaxTempBed    = 100
 	MinTempBed    = -14
+)
+
+const (
+	sdFlushDelay         = 300 * time.Millisecond
+	sdSelectDelay        = 200 * time.Millisecond
+	robinPostUploadDelay = 500 * time.Millisecond
+	robinSilentAckWait   = 900 * time.Millisecond
+	sdStartGracePeriod   = 6 * time.Second
+	sdPollInterval       = 3 * time.Second
+	sdControlTick        = 250 * time.Millisecond
 )
 
 type HeaterState struct {
@@ -51,6 +63,17 @@ type MarlinDevice struct {
 	Endstops     map[string]string
 	Capabilities map[string]bool
 	Firmware     FirmwareInfo
+
+	// SD upload & SD print tracking (protected by mut).
+	connectionAddr string
+	ackSeq         uint64
+	sdUploading    bool
+	sdPrinting     bool
+	sdSeenActive   bool
+	sdDone         bool
+	sdProgress     float32
+	sdStartedAt    time.Time
+	sdError        string
 }
 
 // IsMarlinPackage reports whether an initial byte payload looks like Marlin serial output.
@@ -160,20 +183,17 @@ func (m *MarlinDevice) Init() error {
 
 	limitSetings := CNCService.TransmitterSettings{
 		LimitPerCommand: 128,
-		FreeSpace:       1,
+		FreeSpace:       DefaultCommandBuffer,
 		ByCommands:      true,
 	}
 
 	m.coreHeandles.InitTransitter(limitSetings)
 
-	// Send initial discovery commands (fewer than DefaultCommandBuffer so Init never blocks
-	// before CNCCore starts reading "ok" acknowledgements).
 	initCommands := []string{
 		GetFirmwareInfo,
 		GetTemps,
 		GetPosition,
 	}
-	// fmt.Print("init\n")
 	for _, cmd := range initCommands {
 		if err := m.sendCommand(cmd); err != nil {
 			return err
@@ -228,94 +248,360 @@ func (m *MarlinDevice) PrepareCommands(ctx context.Context, rx chan string, tx c
 	}
 }
 
+// ExecuteTask uploads the G-code file to the printer's SD card (via fast MKS Robin HTTP
+// upload when available, or standard M28/M29 otherwise), starts SD execution (M23/M24),
+// and monitors progress via M27/M997 with Pause/Resume/Stop support.
 func (m *MarlinDevice) ExecuteTask(task *CNCService.Task) {
-	m.writeLog(CNCService.LogLevelInformation, "Start printing")
+	commands := extractGCodeCommands(task.File)
+	if len(commands) == 0 {
+		m.writeLog(CNCService.LogLevelWarning, "Empty G-code file")
+		return
+	}
 
-	lines := strings.Split(string(task.File), "\n")
-	counter := 0
-	// m.coreHeandles.SendMessage([]byte(InitMemory + EndOfData))
+	fileName := DefaultSDFileName
+	usedFastHTTP := false
 
-	// m.coreHeandles.SendMessage([]byte(CheckMemory + EndOfData))
-	// m.coreHeandles.SendMessage([]byte(StartWriteFile + " test.gcode" + EndOfData))
-
-	// limitSetings := CNCService.TransmitterSettings{
-	// 	LimitPerCommand: 96,
-	// 	CurrentFree:     DefaultCommandBuffer,
-	// 	ByCommands:      true,
-	// 	IsNeedcheck:     false}
-
-	// m.coreHeandles.SetLimitsByWriting(limitSetings)
-	// pkgCounter := 0
-	// pkg := ""
-	// for _, rawLine := range lines {
-	// 	counter++
-	// 	fmt.Printf("p: %v\n", p)
-	// 	task.SetProgress(p)
-
-	// 	if pkgCounter == 10 {
-	// 		m.coreHeandles.SendMessage([]byte(pkg))
-	// 		pkg = ""
-	// 		pkgCounter = 0
-	// 	}
-	// 	cmd := DeleteGCodeComments(rawLine)
-	// 	if cmd == "" {
-	// 		continue
-	// 	}
-	// 	pkg += cmd
-	// 	pkgCounter++
-	// 	time.Sleep(time.Millisecond * 100)
-	// }
-
-	// limitSetings.IsNeedcheck = true
-	// m.coreHeandles.SetLimitsByWriting(limitSetings)
-
-	// m.coreHeandles.SetLimitsByWriting(limitSetings)
-	// m.coreHeandles.SendMessage([]byte(StopWriteFile + EndOfData))
-	// m.coreHeandles.SendMessage([]byte(SelectFile + " test.gcode"))
-	// m.coreHeandles.SendMessage([]byte(StartPrint))
-
-	for _, rawLine := range lines {
-		counter++
-		task.Wait()
-
-		if task.IsCancel() {
+	// Phase 1: Upload G-code to SD card.
+	// Prefer fast HTTP POST /upload on port 80 for MKS Robin WiFi printers.
+	if host := m.getRobinHTTPHost(); host != "" {
+		payload := []byte(strings.Join(commands, EndOfData) + EndOfData)
+		err := m.uploadToRobinHTTP(task, host, fileName, payload)
+		if err == nil {
+			usedFastHTTP = true
+		} else if errors.Is(err, errRobinHTTPConnect) {
+			log.Printf("[Marlin] Robin HTTP port 80 unavailable (%v), falling back to M28/M29", err)
+			m.writeLog(CNCService.LogLevelWarning, "Fast HTTP upload unavailable, falling back to M28/M29")
+		} else {
+			m.writeLog(CNCService.LogLevelError, err.Error())
+			log.Printf("[Marlin] Robin HTTP upload error: %v", err)
 			return
 		}
+	}
 
+	if !usedFastHTTP {
+		if err := m.uploadToSD(task, fileName, commands); err != nil {
+			m.writeLog(CNCService.LogLevelError, err.Error())
+			log.Printf("[Marlin] SD upload error: %v", err)
+			return
+		}
+	}
+	if task.IsCancel() {
+		return
+	}
+
+	// Phase 2: Select file and start printing from SD card.
+	if err := m.startSDPrint(fileName, usedFastHTTP); err != nil {
+		m.writeLog(CNCService.LogLevelError, err.Error())
+		log.Printf("[Marlin] SD start error: %v", err)
+		return
+	}
+
+	// Phase 3: Monitor SD print progress and handle Pause / Resume / Stop.
+	m.monitorSDPrint(task)
+}
+
+func extractGCodeCommands(file []byte) []string {
+	rawLines := strings.Split(string(file), "\n")
+	commands := make([]string, 0, len(rawLines))
+	for _, rawLine := range rawLines {
 		cmd := DeleteGCodeComments(rawLine)
-		if cmd == "" {
-			continue
+		if cmd != "" {
+			commands = append(commands, cmd)
+		}
+	}
+	return commands
+}
+
+func (m *MarlinDevice) uploadToSD(task *CNCService.Task, fileName string, commands []string) error {
+	m.mut.Lock()
+	m.sdUploading = true
+	m.sdPrinting = false
+	m.sdDone = false
+	m.sdSeenActive = false
+	m.sdProgress = 0
+	m.sdError = ""
+	m.mut.Unlock()
+
+	defer func() {
+		m.mut.Lock()
+		m.sdUploading = false
+		m.mut.Unlock()
+	}()
+	var (
+		wdMu      sync.Mutex
+		wdStopped bool
+		wd        *CNCService.WatchDog
+		wfKill    func()
+	)
+
+	wfKill = func() {
+		wdMu.Lock()
+		if wdStopped {
+			wdMu.Unlock()
+			return
+		}
+		m.ack()
+		wd = CNCService.NewWatchDog(5, wfKill)
+		wdMu.Unlock()
+	}
+
+	wdAlive := func() {
+		wdMu.Lock()
+		if !wdStopped && wd != nil {
+			wd.Alive()
+		}
+		wdMu.Unlock()
+	}
+
+	wd = CNCService.NewWatchDog(5, wfKill)
+	defer func() {
+		wdMu.Lock()
+		wdStopped = true
+		if wd != nil {
+			wd.Close()
+		}
+		wdMu.Unlock()
+	}()
+
+	log.Printf("[Marlin] Uploading %d G-code lines to SD file %s", len(commands), fileName)
+	m.writeLog(CNCService.LogLevelInformation, fmt.Sprintf("Uploading %d lines to SD (%s)...", len(commands), fileName))
+
+	if err := m.sendCommand(InitMemory); err != nil {
+		return fmt.Errorf("SD init (M21) failed: %w", err)
+	}
+	wdAlive()
+	if err := m.sendCommand(fmt.Sprintf(DeleteSDFile, fileName)); err != nil {
+		return fmt.Errorf("SD delete old file (M30) failed: %w", err)
+	}
+	wdAlive()
+
+	if err := m.sendCommand(StartWriteFile + " " + fileName); err != nil {
+		return fmt.Errorf("SD open file (M28) failed: %w", err)
+	}
+	wdAlive()
+
+	total := len(commands)
+	for i, cmd := range commands {
+		task.Wait()
+		if task.IsCancel() {
+			log.Printf("[Marlin] SD upload cancelled at line %d/%d", i, total)
+			_ = m.sendCommand(StopWriteFile)
+			_ = m.sendCommand(fmt.Sprintf(DeleteSDFile, fileName))
+			m.writeLog(CNCService.LogLevelWarning, "SD upload cancelled")
+			return nil
+		}
+
+		if sdErr := m.getSDError(); sdErr != "" {
+			_ = m.sendCommand(StopWriteFile)
+			return fmt.Errorf("SD card error during upload: %s", sdErr)
 		}
 
 		if err := m.sendCommand(cmd); err != nil {
-			m.writeLog(CNCService.LogLevelError, err.Error())
-			log.Println(err)
-			return
+			return fmt.Errorf("upload failed at line %d/%d (%s): %w", i+1, total, cmd, err)
 		}
-		p := float32(counter) / float32(len(lines)) * 100.0
+		wdAlive()
 
-		task.SetProgress(float32(p))
+		p := float32(i+1) / float32(total) * 100.0
+		task.SetProgress(p)
 	}
 
-	m.writeLog(CNCService.LogLevelSuccess, "Print task finished")
+	if err := m.sendCommand(StopWriteFile); err != nil {
+		return fmt.Errorf("SD close file (M29) failed: %w", err)
+	}
+
+	time.Sleep(sdFlushDelay)
+
+	if sdErr := m.getSDError(); sdErr != "" {
+		return fmt.Errorf("SD card error after upload: %s", sdErr)
+	}
+
+	log.Printf("[Marlin] Upload to %s finished (%d lines)", fileName, total)
+	m.writeLog(CNCService.LogLevelSuccess, fmt.Sprintf("Uploaded to SD (%s), starting print", fileName))
+	return nil
 }
 
-// func (m *MarlinDevice) CheckConnection(ctx context.Context) {
-// 	checker := time.NewTicker(InformationUpdateTime * time.Second)
-// 	defer checker.Stop()
+func (m *MarlinDevice) startSDPrint(fileName string, allowSilentAck bool) error {
+	m.mut.Lock()
+	m.sdPrinting = true
+	m.sdSeenActive = false
+	m.sdDone = false
+	m.sdProgress = 0
+	m.sdStartedAt = time.Now()
+	m.sdError = ""
+	m.mut.Unlock()
 
-// 	for {
-// 		select {
-// 		case <-ctx.Done():
-// 			return
-// 		case <-checker.C:
-// 			if err := m.sendCommand(GetTemps); err != nil {
-// 				m.writeLog(CNCService.LogLevelError, err.Error())
-// 				log.Println(err)
-// 			}
-// 		}
-// 	}
-// }
+	if allowSilentAck {
+		time.Sleep(robinPostUploadDelay)
+	}
+
+	sendStart := func(cmd string) error {
+		if allowSilentAck {
+			return m.sendCommandAllowSilent(cmd, robinSilentAckWait)
+		}
+		return m.sendCommand(cmd)
+	}
+
+	if err := sendStart(SelectFile + " " + fileName); err != nil {
+		m.clearSDPrinting()
+		return fmt.Errorf("SD select file (M23) failed: %w", err)
+	}
+
+	time.Sleep(sdSelectDelay)
+
+	if err := sendStart(StartPrint); err != nil {
+		m.clearSDPrinting()
+		return fmt.Errorf("SD start print (M24) failed: %w", err)
+	}
+
+	log.Printf("[Marlin] Started SD print: %s", fileName)
+	m.writeLog(CNCService.LogLevelInformation, "SD print started: "+fileName)
+	return nil
+}
+
+// sendCommandAllowSilent sends a command and waits briefly for an ACK.
+// On MKS Robin WiFi right after an HTTP port 80 upload, M23/M24 execute cleanly
+// on the printer without returning "ok\n" on port 8080; releasing the token once
+// prevents leaking Transmitter buffer slots across consecutive prints.
+func (m *MarlinDevice) sendCommandAllowSilent(cmd string, wait time.Duration) error {
+	before := m.getAckSeq()
+	if err := m.sendCommand(cmd); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		if m.getAckSeq() > before {
+			return nil
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	m.ack()
+	return nil
+}
+
+func (m *MarlinDevice) monitorSDPrint(task *CNCService.Task) {
+	defer m.clearSDPrinting()
+
+	task.SetProgress(0)
+	sdPaused := false
+	lastPoll := time.Now()
+
+	ticker := time.NewTicker(sdControlTick)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		if task.IsCancel() {
+			log.Printf("[Marlin] Stopping SD print on user cancel")
+			_ = m.sendCommand(PausePrint)
+			_ = m.sendCommand(StopPrint)
+			_ = m.sendCommand(SetSDPosition)
+			_ = m.sendCommand(ExtruderOff)
+			_ = m.sendCommand(BedOff)
+			m.writeLog(CNCService.LogLevelWarning, "SD print stopped")
+			return
+		}
+
+		wantPause := task.IsPaused()
+		if wantPause && !sdPaused {
+			if err := m.sendCommand(PausePrint); err != nil {
+				log.Printf("[Marlin] Pause SD print (M25) failed: %v", err)
+				m.writeLog(CNCService.LogLevelError, err.Error())
+				return
+			}
+			sdPaused = true
+			m.writeLog(CNCService.LogLevelWarning, "SD print paused")
+		} else if !wantPause && sdPaused {
+			if err := m.sendCommand(StartPrint); err != nil {
+				log.Printf("[Marlin] Resume SD print (M24) failed: %v", err)
+				m.writeLog(CNCService.LogLevelError, err.Error())
+				return
+			}
+			sdPaused = false
+			m.writeLog(CNCService.LogLevelInformation, "SD print resumed")
+		}
+
+		m.mut.Lock()
+		done := m.sdDone
+		progress := m.sdProgress
+		m.mut.Unlock()
+
+		if progress > 0 {
+			task.SetProgress(progress)
+		}
+		if done {
+			task.SetProgress(100.0)
+			log.Printf("[Marlin] SD print finished")
+			m.writeLog(CNCService.LogLevelSuccess, "Print task finished")
+			return
+		}
+
+		if !sdPaused && time.Since(lastPoll) >= sdPollInterval {
+			lastPoll = time.Now()
+			if err := m.sendCommand(GetPrintStatus); err != nil {
+				log.Printf("[Marlin] M27 poll failed: %v", err)
+				m.writeLog(CNCService.LogLevelError, err.Error())
+				return
+			}
+			if m.isRobinFirmware() {
+				if err := m.sendCommand(GetRobinStatus); err != nil {
+					log.Printf("[Marlin] M997 poll failed: %v", err)
+					m.writeLog(CNCService.LogLevelError, err.Error())
+					return
+				}
+			}
+		}
+	}
+}
+
+func (m *MarlinDevice) isRobinFirmware() bool {
+	m.mut.Lock()
+	defer m.mut.Unlock()
+	return strings.Contains(strings.ToLower(m.Firmware.Name), "robin")
+}
+
+func (m *MarlinDevice) rememberConnection(connStr string) {
+	m.mut.Lock()
+	if m.connectionAddr == "" {
+		m.connectionAddr = connStr
+	}
+	m.mut.Unlock()
+}
+
+func (m *MarlinDevice) getRobinHTTPHost() string {
+	m.mut.Lock()
+	isRobin := strings.Contains(strings.ToLower(m.Firmware.Name), "robin")
+	connStr := m.connectionAddr
+	m.mut.Unlock()
+	if !isRobin {
+		return ""
+	}
+	return extractHTTPHost(connStr)
+}
+
+func (m *MarlinDevice) getAckSeq() uint64 {
+	m.mut.Lock()
+	defer m.mut.Unlock()
+	return m.ackSeq
+}
+
+func (m *MarlinDevice) clearSDPrinting() {
+	m.mut.Lock()
+	m.sdPrinting = false
+	m.mut.Unlock()
+}
+
+func (m *MarlinDevice) setSDError(msg string) {
+	m.mut.Lock()
+	if m.sdError == "" {
+		m.sdError = msg
+	}
+	m.mut.Unlock()
+}
+
+func (m *MarlinDevice) getSDError() string {
+	m.mut.Lock()
+	defer m.mut.Unlock()
+	return m.sdError
+}
 
 func (m *MarlinDevice) SyncBuffers() {
 	if err := m.sendCommand(WaitForMoves); err != nil {
@@ -337,14 +623,17 @@ func (m *MarlinDevice) ensureMapsLocked() {
 }
 
 func (m *MarlinDevice) ack() {
+	m.mut.Lock()
+	m.ackSeq++
+	m.mut.Unlock()
 	if m.coreHeandles.DeviceACK != nil {
 		m.coreHeandles.DeviceACK()
 	}
 }
 
 func (m *MarlinDevice) notifyChanged() {
-	if m.coreHeandles.ModifyCharge != nil {
-		m.coreHeandles.ModifyCharge()
+	if m.coreHeandles.ModifyChange != nil {
+		m.coreHeandles.ModifyChange()
 	}
 }
 

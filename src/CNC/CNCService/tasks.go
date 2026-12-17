@@ -9,6 +9,8 @@ type Task struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	stoped   bool
+	finished bool
+	endOnce  sync.Once
 	pause    *Pause
 	Progress float32
 	File     []byte
@@ -25,8 +27,24 @@ func NewTask(file []byte) *Task {
 		Paused   bool
 		Stoped   bool
 		Progress float32
-	})}
+	}, 1)}
 	return &t
+}
+
+func (T *Task) Context() context.Context {
+	return T.ctx
+}
+
+func (T *Task) Finish() {
+	T.endOnce.Do(func() {
+		T.finished = true
+		T.cancel()
+		close(T.charges)
+	})
+}
+
+func (T *Task) IsFinished() bool {
+	return T.finished || T.IsCancel()
 }
 
 func (T *Task) ChargeProgress(progress float32) {
@@ -40,6 +58,11 @@ func (T *Task) Pause() {
 
 func (T *Task) Resume() {
 	T.pause.Resume()
+	T.charge()
+}
+
+func (T *Task) IsPaused() bool {
+	return T.pause.IsPaused()
 }
 
 func (T *Task) IsCancel() bool {
@@ -72,6 +95,9 @@ func (T *Task) GetCharge() (struct {
 }
 
 func (T *Task) charge() {
+	if T.finished {
+		return
+	}
 	select {
 	case T.charges <- struct {
 		Paused   bool
@@ -113,6 +139,12 @@ func (p *Pause) Resume() {
 	p.paused = false
 	p.cond.Broadcast()
 	p.mu.Unlock()
+}
+
+func (p *Pause) IsPaused() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.paused
 }
 
 func (p *Pause) Wait() {

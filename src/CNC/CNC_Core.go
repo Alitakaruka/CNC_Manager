@@ -47,7 +47,7 @@ type CNCCore struct {
 	LogFile *os.File `json:"-"`
 
 	//events
-	IsCharge  chan struct{}
+	IsChange  chan struct{}
 	IsClose   chan struct{}
 	IsTaskEnd chan struct{}
 	Logs      chan CNCService.Log
@@ -60,7 +60,7 @@ type CNCCore struct {
 }
 
 func NewCNCCore() *CNCCore {
-	Core := CNCCore{IsCharge: make(chan struct{}, 1),
+	Core := CNCCore{IsChange: make(chan struct{}, 1),
 		ReceiveBuffer: make(chan byte, 2048),
 		Logs:          make(chan CNCService.Log, 512),
 		IsClose:       make(chan struct{}, 1),
@@ -85,6 +85,7 @@ func (cnc *CNCCore) StartTask(file []byte) error {
 	go func() {
 		setTasks(true)
 		cnc.heandles.ExecuteTask(cnc.currentTask)
+		cnc.currentTask.Finish()
 		setTasks(false)
 	}()
 	go func() {
@@ -96,6 +97,7 @@ func (cnc *CNCCore) StartTask(file []byte) error {
 			cnc.dto.Progress = charge.Progress
 			cnc.dto.Flags.Pause = charge.Paused
 			cnc.dto.Flags.IsStopedTask = charge.Stoped
+			cnc.ModifyChange()
 			// fmt.Printf("cnc.dto.Progress: %v\n", cnc.dto.Progress)
 		}
 	}()
@@ -126,7 +128,7 @@ func (cnc *CNCCore) readResponces() {
 		case <-cnc.IsClose:
 			return
 		case command := <-cnc.commands:
-			go cnc.heandles.ParseCommand(&cnc.dto, command)
+			cnc.heandles.ParseCommand(&cnc.dto, command)
 		}
 	}
 }
@@ -171,7 +173,7 @@ func (cnc *CNCCore) InitDevice() (err error) {
 			}
 			cnc.Transmitter.ACK()
 		},
-		ModifyCharge: cnc.ModifyCharge,
+		ModifyChange: cnc.ModifyChange,
 		WriteLog:     cnc.WriteLog,
 		InitTransitter: func(settings CNCService.TransmitterSettings) {
 			if cnc.Transmitter != nil {
@@ -204,7 +206,7 @@ func (cnc *CNCCore) WriteLog(logLevel, Log string) {
 	dto := cnc.GetDTO()
 	Log = dto.CNCName + ":" + Log
 	cnc.Logs <- CNCService.Log{Level: logLevel, Message: Log}
-	cnc.ModifyCharge()
+	cnc.ModifyChange()
 }
 
 func (cnc *CNCCore) readConnectionAsync() {
@@ -293,41 +295,11 @@ func (cnc *CNCCore) SendGCode(command []byte) error {
 
 }
 func (cnc *CNCCore) SendMessage(message []byte) error {
-	// fmt.Printf("message: %v\n", message)
-	// var cmdlen int
-	// if cnc.Transmitter.ByCommands() {
-	// 	cmdlen = 1
-	// } else {
-	// 	cmdlen = len(message)
-	// }
-	// if cnc.Transmitter.Wait(cmdlen) {
-	// 	cnc.Transmitter.Trainsmit(cmdlen)
-	// 	_, err := cnc.Connection.Write(message)
-	//
-	// 	if err != nil {
-	// 		cnc.CloseConnection(err.Error())
-	// 		return err
-	// 	}
-	// } else {
-	// 	err := fmt.Errorf("the commadn: %s is not executed! Command too large!", string(message))
-	// 	cnc.WriteLog(CNCService.LogLevelWarning, err.Error())
-	// 	return err
-	// }
-	// return nil
-
 	if cnc.Transmitter == nil {
 		return CNCService.ErrNilWriter
 	}
 
 	if err := cnc.Transmitter.Send(message); err != nil {
-		if errors.Is(err, CNCService.ErrCommandTooLarge) {
-			warnErr := fmt.Errorf("the command: %s is not executed! Command too large!", string(message))
-			cnc.WriteLog(CNCService.LogLevelWarning, warnErr.Error())
-			return warnErr
-		}
-		if !errors.Is(err, CNCService.ErrTransmitterClosed) {
-			cnc.CloseConnection(err.Error())
-		}
 		return err
 	}
 	return nil
@@ -339,11 +311,20 @@ func (cnc *CNCCore) Connect() error {
 	case <-cnc.IsClose:
 		cnc.IsClose = make(chan struct{}, 1)
 		cnc.IsTaskEnd = make(chan struct{})
-		cnc.IsCharge = make(chan struct{})
+		cnc.IsChange = make(chan struct{})
 	default:
 
 	}
+	if cnc.Connection == nil {
+		connector, err := GetConnector(cnc.dto.TypeOfConnection)
+		if err != nil {
+			return err
+		}
+		cnc.Connection = connector
+	}
+
 	err := cnc.Connection.Connect()
+
 	if err != nil {
 		return err
 	}
@@ -415,37 +396,44 @@ func isSerialPort(connection string) bool {
 		strings.HasPrefix(connection, "/DEV/SERIAL/")
 }
 
-func GetConnector(ConData, ConString string) Connectors.CNCConnector {
-	switch ConData {
-	case "COM":
-		strs := strings.Split(ConString, ":")
-		var port, Baud string
-		if len(strs) == 2 {
-			port = strs[0]
-			Baud = strs[1]
-			BaudRate, err := strconv.Atoi(Baud)
-			if err != nil {
-				return nil
-			}
-			return Connectors.NewSerialConnector(port, BaudRate)
-		} else if len(strs) == 1 {
-			return Connectors.NewSerialConnector(ConString, 9600)
-		}
-	case "IP":
-		strs := strings.Split(ConString, ":")
-		var ip, port string
-		if len(strs) == 2 {
-			ip = strs[0]
-			port = strs[1]
+func GetConnector(connectionData string) (Connectors.CNCConnector, error) {
+	if isSerialPort(connectionData) {
+		parts := strings.Split(connectionData, ":")
 
-		} else {
-			ip = strings.TrimSpace(ConString)
-			port = "8080"
+		port := parts[0]
+		baudRate := 9600
+
+		if len(parts) == 2 {
+			var err error
+			baudRate, err = strconv.Atoi(parts[1])
+			if err != nil {
+				return nil, fmt.Errorf("invalid baud rate: %w", err)
+			}
+		} else if len(parts) > 2 {
+			return nil, errors.New("invalid serial connection string")
 		}
-		return Connectors.NewIpConnector(ip, port)
-	case "later":
+
+		if baudRate <= 0 {
+			return nil, errors.New("baud rate must be positive")
+		}
+
+		return Connectors.NewSerialConnector(port, baudRate), nil
+
+	} else {
+		// IP / TCP connection
+		host := connectionData
+		port := "8080"
+
+		if strings.Contains(connectionData, ":") {
+			host, port, _ = strings.Cut(connectionData, ":")
+			if host == "" || port == "" {
+				return nil, errors.New("invalid IP connection string")
+			}
+		}
+
+		return Connectors.NewIpConnector(host, port), nil
 	}
-	return nil
+
 }
 
 func (cnc *CNCCore) UploadFile(filename string, base64file []byte) {
@@ -483,7 +471,8 @@ func (cnc *CNCCore) CloseConnection(cause string) {
 		// cnc.Connection.Close()
 		if cnc.Transmitter != nil {
 			cnc.Transmitter.DeleteTransmittor()
-		} else if cnc.Connection != nil {
+		}
+		if cnc.Connection != nil {
 			cnc.Connection.Close()
 		}
 
@@ -492,21 +481,21 @@ func (cnc *CNCCore) CloseConnection(cause string) {
 			cnc.currentTask.Stop()
 		}
 		close(cnc.IsClose)
-		close(cnc.IsCharge)
+		close(cnc.IsChange)
 		close(cnc.IsTaskEnd)
 		cnc.dto.Progress = 0.0
 		cnc.dto.Flags.Connected = false
 	})
 }
 
-func (cnc *CNCCore) ModifyCharge() {
+func (cnc *CNCCore) ModifyChange() {
 	select {
 	case <-cnc.IsClose:
 		return
 	default:
 	}
 	select {
-	case cnc.IsCharge <- struct{}{}:
+	case cnc.IsChange <- struct{}{}:
 	default:
 	}
 }
@@ -524,11 +513,12 @@ func (cnc *CNCCore) ModifyCharge() {
 func (cnc *CNCCore) GetJson() ([]byte, error) {
 	dto := cnc.GetDTO()
 
-	if cnc.heandles.GetJsonData == nil {
-		return nil, errors.New("no have a jsonConverterFunction")
+	// if cnc.heandles.GetJsonData == nil {
+	// 	return nil, errors.New("no have a jsonConverterFunction")
+	// }
+
+	if cnc.heandles.GetJsonData != nil {
+		dto.Extras = cnc.heandles.GetJsonData()
 	}
-
-	dto.Extras = cnc.heandles.GetJsonData()
-
 	return json.Marshal(dto)
 }

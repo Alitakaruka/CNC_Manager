@@ -2,6 +2,16 @@ import wsClient from './wsClient.js'
 
 export const CONNECTION_TYPES = ['COM', 'IP', 'WIFI']
 
+export const MACHINE_TYPES = [
+  'FDM 3D PRINTER',
+  'SLA 3D PRINTER',
+  'SLS 3D PRINTER',
+  'LASER',
+  'CNC MILL',
+]
+
+export const FIRMWARE_TYPES = ['Marlin', 'Klipper', 'AliPri']
+
 const IPV4_REGEX =
   /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/
 const HOSTNAME_LABEL_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/
@@ -150,6 +160,27 @@ function validateNetworkAddress(data) {
   return validateHostAndPort(data, 'invalidIP')
 }
 
+function validateSerialAddress(data) {
+  if (/\s/.test(data)) {
+    return 'invalidSerial'
+  }
+  const parts = data.split(':')
+  if (parts.length > 2) {
+    return 'invalidSerial'
+  }
+  const [port, baudStr] = parts
+  if (!port) {
+    return 'invalidSerial'
+  }
+  if (parts.length === 2) {
+    const baud = Number(baudStr)
+    if (!/^\d+$/.test(baudStr) || !Number.isFinite(baud) || baud <= 0) {
+      return 'invalidBaudRate'
+    }
+  }
+  return null
+}
+
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -163,6 +194,18 @@ function fileToBase64(file) {
   })
 }
 
+export function inferConnectionMethod(connectionStr) {
+  const value = String(connectionStr || '').trim().toUpperCase()
+  if (
+    value.startsWith('COM') ||
+    value.startsWith('/DEV/TTY') ||
+    value.startsWith('/DEV/SERIAL/')
+  ) {
+    return 'COM'
+  }
+  return 'IP'
+}
+
 export function validateConnectionInput(type, rawData) {
   const data = String(rawData || '').trim()
   if (!CONNECTION_TYPES.includes(type)) {
@@ -171,28 +214,124 @@ export function validateConnectionInput(type, rawData) {
   if (!data) {
     return 'emptyData'
   }
+  if (type === 'COM') {
+    return validateSerialAddress(data)
+  }
   if (type === 'IP' || type === 'WIFI') {
     return validateNetworkAddress(data)
   }
   return null
 }
 
-/**
- * WS: "connect" -> Service.ConnectionData { TypeOfConnection, ConnectionData, UniqueKey }
- */
-export async function connectMachine({ typeOfConnection, connectionData, uniqueKey = '' }) {
-  const payload = {
-    TypeOfConnection: typeOfConnection,
-    ConnectionData: String(connectionData || '').trim(),
+export function validateDeviceSettings(settings) {
+  const errors = {}
+  const name = String(settings?.name || '').trim()
+  if (!name) {
+    errors.name = 'emptyName'
   }
-  if (uniqueKey) {
-    payload.UniqueKey = uniqueKey
+
+  const connError = validateConnectionInput(
+    settings?.connectionMethod || 'IP',
+    settings?.connectionData
+  )
+  if (connError) {
+    errors.connectionData = connError
   }
-  return wsClient.request('connect', payload, { timeoutMs: 15000 })
+
+  const dims = settings?.dimensions || {}
+  for (const key of ['width', 'length', 'height']) {
+    const raw = dims[key]
+    if (raw !== '' && raw !== null && raw !== undefined) {
+      const num = Number(raw)
+      if (!Number.isFinite(num) || num < 0) {
+        errors.dimensions = 'invalidDimensions'
+        break
+      }
+    }
+  }
+
+  return errors
+}
+
+function toNonNegativeInt(value) {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num <= 0) return 0
+  return Math.round(num)
 }
 
 /**
- * WS: "disconnect" -> Service.UniqueKey { UniqueKey }
+ * Build a payload aligned with Go CNCService.CNC_DTO JSON tags.
+ * Core fields for CNCManager.AddDevice(Name, connectionStr):
+ *   - CNCName
+ *   - typeOfConnection (connection string, e.g. "COM3:115200" or "192.168.0.24:8080")
+ */
+export function buildDeviceSettingsPayload(settings) {
+  const hasLight = Boolean(settings?.light?.hasLight)
+  return {
+    CNCName: String(settings?.name || '').trim(),
+    CncType: String(settings?.type || '').trim(),
+    typeOfConnection: String(settings?.connectionData || '').trim(),
+    connectionMethod: settings?.connectionMethod || inferConnectionMethod(settings?.connectionData),
+    firmware: String(settings?.firmware || '').trim(),
+    fileStorage: Boolean(settings?.fileStorage),
+    storageFilesFMT: String(settings?.storageFilesFMT || '').trim(),
+    immutable: {
+      width: toNonNegativeInt(settings?.dimensions?.width),
+      length: toNonNegativeInt(settings?.dimensions?.length),
+      height: toNonNegativeInt(settings?.dimensions?.height),
+    },
+    light: {
+      hasLight,
+      rgbLight: Boolean(hasLight && settings?.light?.rgbLight),
+    },
+  }
+}
+
+/**
+ * WS: "addDevice" -> CNCManager.AddDevice + CNC_DTO settings
+ */
+export async function addDevice(settings) {
+  const payload = buildDeviceSettingsPayload(settings)
+  if (!payload.CNCName || !payload.typeOfConnection) {
+    throw new Error('Device name and connection parameters are required')
+  }
+  return wsClient.request('addDevice', payload)
+}
+
+/**
+ * WS: "updateDevice" -> updates saved CNC_DTO settings for an existing device
+ */
+export async function updateDevice(uniqueKey, settings) {
+  if (!uniqueKey) throw new Error('UniqueKey is required')
+  const payload = buildDeviceSettingsPayload(settings)
+  if (!payload.CNCName || !payload.typeOfConnection) {
+    throw new Error('Device name and connection parameters are required')
+  }
+  return wsClient.request('updateDevice', {
+    uniqueKey,
+    ...payload,
+  })
+}
+
+/**
+ * WS: "deleteDevice" -> removes a configured device by uniqueKey
+ */
+export async function deleteDevice(uniqueKey) {
+  if (!uniqueKey) throw new Error('UniqueKey is required')
+  return wsClient.request('deleteDevice', { uniqueKey })
+}
+
+/**
+ * WS: "connect" -> CNCManager.Connect_new(key string)
+ * Connects an already configured device using its uniqueKey.
+ */
+export async function connectMachine(uniqueKey) {
+  if (!uniqueKey) throw new Error('UniqueKey is required')
+  return wsClient.request('connect', { uniqueKey }, { timeoutMs: 15000 })
+}
+
+/**
+ * WS: "disconnect" -> cncmanager.UniqueKey { UniqueKey }
  */
 export async function disconnectMachine(uniqueKey) {
   if (!uniqueKey) throw new Error('UniqueKey is required')
@@ -212,13 +351,6 @@ export async function reconnectMachine(uniqueKey) {
  */
 export async function requestMachines() {
   return wsClient.request('GetMachines', {})
-}
-
-/**
- * WS: "GetRegistry" -> triggers broadcast of raw CNC_DTO[] array
- */
-export async function requestRegistry() {
-  return wsClient.request('GetRegistry', {})
 }
 
 /**

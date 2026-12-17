@@ -26,6 +26,7 @@ const (
 	GetEndstops     = "M119"
 	GetSoftEndstops = "M211"
 	GetPrintStatus  = "M27"
+	GetRobinStatus  = "M997"
 	GetSettings     = "M503"
 	ResetSettings   = "M502"
 	SaveSettings    = "M500"
@@ -35,17 +36,19 @@ const (
 
 // Print control
 const (
-	InitMemory     = "M21"
-	CheckMemory    = "M20"
-	SelectFile     = "M23"
-	StartPrint     = "M24"
-	PausePrint     = "M25"
-	StartWriteFile = "M28"
-	StopWriteFile  = "M29"
-	StopPrint      = "M524"
-	EmergencyStop  = "M112"
-	QuickStop      = "M410"
-	WaitForMoves   = "M400"
+	InitMemory        = "M21"
+	CheckMemory       = "M20"
+	SelectFile        = "M23"
+	StartPrint        = "M24"
+	PausePrint        = "M25"
+	SetSDPosition     = "M26 S0"
+	StartWriteFile    = "M28"
+	StopWriteFile     = "M29"
+	StopPrint         = "M524"
+	EmergencyStop     = "M112"
+	QuickStop         = "M410"
+	WaitForMoves      = "M400"
+	DefaultSDFileName = "job.gco"
 )
 
 // Extruder

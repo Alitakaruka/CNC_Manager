@@ -228,7 +228,6 @@ func (t *Transmitter) run() {
 		}
 	}()
 	for cmd := range t.queueCommands {
-		// fmt.Printf("cmd: %v\n", string(cmd.cmd))
 		t.write(cmd)
 	}
 }
@@ -255,7 +254,7 @@ func (t *Transmitter) Send(msg []byte) error {
 		return nil
 	}
 	if len(msg) > t.settings.LimitPerCommand {
-		return errors.New("commands is too large")
+		return ErrCommandTooLarge
 	}
 	ch := make(chan error)
 
@@ -281,9 +280,12 @@ func (t *Transmitter) freeTokens(c int) {
 	counter := 0
 	for counter < c {
 		select {
-		case t.tokens <- struct{}{}:
 		case <-t.ctx.Done():
 			return
+		default:
+		}
+		select {
+		case t.tokens <- struct{}{}:
 		default:
 			log.Println("null ACK!")
 		}

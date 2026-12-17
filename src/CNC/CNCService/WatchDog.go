@@ -29,13 +29,19 @@ func NewWatchDog(Seconds int64, killFunc func()) *WatchDog {
 			select {
 			case <-wd.timer.C:
 				close(wd.isStoped)
+				if killFunc != nil {
+					killFunc()
+				}
 				return
 			case <-ctx.Done():
 				// fmt.Println("WD stop!")
 				// wd.WG.Done()
 				close(wd.isStoped)
 				if !wd.timer.Stop() {
-					<-wd.timer.C
+					select {
+					case <-wd.timer.C:
+					default:
+					}
 					wd.timer.Stop()
 				}
 				return

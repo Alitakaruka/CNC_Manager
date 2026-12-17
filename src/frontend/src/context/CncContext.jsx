@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CncContext } from './useCnc'
 import wsClient from '../api/wsClient'
-import { requestMachines, requestRegistry } from '../api/cncApi'
+import { requestMachines } from '../api/cncApi'
 import {
   applyPrintersPayload,
   normalizeLogEntry,
   normalizeMachine,
-  normalizeRegistryPayload,
   safeParseObject,
 } from '../api/normalizers'
 
@@ -23,9 +22,6 @@ export function CncProvider({ children }) {
   const [machines, setMachines] = useState([])
   const [machinesLoading, setMachinesLoading] = useState(true)
   const [selectedKey, setSelectedKey] = useState(null)
-
-  const [registry, setRegistry] = useState([])
-  const [registryLoading, setRegistryLoading] = useState(false)
 
   const [systemStatus, setSystemStatus] = useState({
     online: 0,
@@ -167,20 +163,22 @@ export function CncProvider({ children }) {
     [scheduleSyncMachines]
   )
 
-  const refreshRegistry = useCallback(async () => {
-    if (!wsClient.isConnected) {
-      setRegistryLoading(false)
-      return false
-    }
-    setRegistryLoading(true)
-    try {
-      await requestRegistry()
-      return true
-    } catch {
-      return false
-    } finally {
-      setRegistryLoading(false)
-    }
+  const upsertMachineLocally = useCallback((rawDto) => {
+    const normalized = normalizeMachine(rawDto)
+    if (!normalized) return
+    setMachines((prev) => {
+      const idx = prev.findIndex((m) => m.uniqueKey === normalized.uniqueKey)
+      if (idx === -1) return [...prev, normalized]
+      const next = [...prev]
+      next[idx] = { ...prev[idx], ...normalized }
+      return next
+    })
+  }, [])
+
+  const removeMachineLocally = useCallback((uniqueKey) => {
+    if (!uniqueKey) return
+    setMachines((prev) => prev.filter((m) => m.uniqueKey !== uniqueKey))
+    setSelectedKey((prev) => (prev === uniqueKey ? null : prev))
   }, [])
 
   const clearLogs = useCallback(() => {
@@ -269,11 +267,7 @@ export function CncProvider({ children }) {
 
     const offPrinters = wsClient.on('printers', handlePrintersPayload)
     const offPrinterUpdate = wsClient.on('printerUpdate', handlePrintersPayload)
-
-    const offRegistry = wsClient.on('registry', (payload) => {
-      setRegistryLoading(false)
-      setRegistry(normalizeRegistryPayload(payload))
-    })
+    const offDevices = wsClient.on('devices', handlePrintersPayload)
 
     const offStatus = wsClient.on('status', (raw) => {
       const data = safeParseObject(raw)
@@ -340,7 +334,7 @@ export function CncProvider({ children }) {
       offDisconnect()
       offPrinters()
       offPrinterUpdate()
-      offRegistry()
+      offDevices()
       offStatus()
       offInfo()
       offLog()
@@ -368,16 +362,15 @@ export function CncProvider({ children }) {
       selectedKey,
       selectedMachine,
       setSelectedKey,
-      registry,
-      registryLoading,
       systemStatus,
       systemInfo,
       logs,
       refreshMachines,
       syncMachines,
-      refreshRegistry,
       clearLogs,
       markMachineOffline,
+      upsertMachineLocally,
+      removeMachineLocally,
     }),
     [
       wsConnected,
@@ -388,16 +381,15 @@ export function CncProvider({ children }) {
       machinesLoading,
       selectedKey,
       selectedMachine,
-      registry,
-      registryLoading,
       systemStatus,
       systemInfo,
       logs,
       refreshMachines,
       syncMachines,
-      refreshRegistry,
       clearLogs,
       markMachineOffline,
+      upsertMachineLocally,
+      removeMachineLocally,
     ]
   )
 

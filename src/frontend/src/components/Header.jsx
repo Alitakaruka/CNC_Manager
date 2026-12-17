@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react'
 import {
   Activity,
   Clock,
-  Database,
   LayoutDashboard,
   Loader2,
   Moon,
   Plus,
+  SlidersHorizontal,
   Sun,
   Wifi,
   WifiOff,
@@ -23,7 +23,7 @@ function getInitialDark() {
   }
 }
 
-export default function Header({ activeTab, onTabChange, onOpenConnect }) {
+export default function Header({ activeTab, onTabChange, onOpenAddDevice }) {
   const { wsConnected, wsConnecting, wsUrl, reconnectWs, systemStatus, systemInfo, machines } =
     useCnc()
   const { language, changeLanguage, t } = useLocalization()
@@ -49,7 +49,7 @@ export default function Header({ activeTab, onTabChange, onOpenConnect }) {
 
   const navItems = [
     { id: 'dashboard', label: t('nav.dashboard'), icon: LayoutDashboard },
-    { id: 'registry', label: t('nav.registry'), icon: Database },
+    { id: 'settings', label: t('nav.settings'), icon: SlidersHorizontal },
   ]
 
   return (
@@ -172,14 +172,14 @@ export default function Header({ activeTab, onTabChange, onOpenConnect }) {
             {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
 
-          {/* Connect button */}
+          {/* Add device button */}
           <button
             type="button"
-            onClick={onOpenConnect}
+            onClick={onOpenAddDevice}
             className="btn-primary h-9 px-3 text-xs sm:text-sm"
           >
             <Plus className="h-4 w-4" />
-            <span className="hidden sm:inline">{t('header.newConnection')}</span>
+            <span className="hidden sm:inline">{t('header.addDevice')}</span>
           </button>
         </div>
       </div>

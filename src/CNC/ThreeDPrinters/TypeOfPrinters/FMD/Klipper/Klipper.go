@@ -62,7 +62,7 @@ func (K *KlipperDevice) GetHeandles() CNCService.Heandles {
 }
 
 func (K *KlipperDevice) Init() error {
-	// K.coreHeandles.SetLimitsByWriting(1024, 1024, false) 
+	// K.coreHeandles.SetLimitsByWriting(1024, 1024, false)
 	K.coreHeandles.SendMessage([]byte(startUpdateDevices))
 	return nil
 }
@@ -157,7 +157,7 @@ func (K *KlipperDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 func (K *KlipperDevice) SetTemps(extruder, bed float32) {
 	K.Extruder1.CurTemp = extruder
 	K.Bed.NeedTemp = bed
-	K.coreHeandles.ModifyCharge()
+	K.coreHeandles.ModifyChange()
 }
 
 func (K *KlipperDevice) CheckConnection(ctx context.Context) {

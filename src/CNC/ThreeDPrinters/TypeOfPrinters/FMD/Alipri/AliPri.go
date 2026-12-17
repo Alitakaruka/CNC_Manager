@@ -180,7 +180,7 @@ func (A *AliPriDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 	copydto := *dto
 	ParseByDto(dto, command)
 	if copydto != *dto {
-		A.coreHeandles.ModifyCharge()
+		A.coreHeandles.ModifyChange()
 		return
 	}
 
@@ -212,7 +212,7 @@ func (A *AliPriDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 			A.Extruder1.CurTemp, _ = strconv.Atoi(strs[0])
 			A.Extruder1.NeedTemp, _ = strconv.Atoi(strs[1])
 		}
-		A.coreHeandles.ModifyCharge()
+		A.coreHeandles.ModifyChange()
 	case BedTempPref:
 		strs := strings.Split(dataStr, "/")
 
@@ -223,7 +223,7 @@ func (A *AliPriDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 			fmt.Printf("Prefix: %v\n", prefix)
 			fmt.Printf("dataStr: %v\n", dataStr)
 		}
-		A.coreHeandles.ModifyCharge()
+		A.coreHeandles.ModifyChange()
 	case FanSpeedPref:
 		var index int
 		var value uint8
@@ -239,7 +239,7 @@ func (A *AliPriDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 			A.mut.Unlock()
 
 		}
-		A.coreHeandles.ModifyCharge()
+		A.coreHeandles.ModifyChange()
 	}
 }
 
@@ -275,10 +275,8 @@ func ParseByDto(dto *CNCService.CNC_DTO, command string) {
 	dataInt, _ := strconv.Atoi(dataStr)
 
 	switch prefix {
-	case DEVICE_CHIP_NAME:
-		dto.Device_Chip_Name = dataStr
-	case MyName:
-		dto.CNCName = dataStr
+	case Firmware:
+		dto.Firmware = dataStr
 	case MyType:
 		dto.CncType = dataStr
 	case MyPositionX:

@@ -87,6 +87,25 @@ function normalizeExtras(rawExtras) {
   }
 }
 
+function inferFirmwareFromFlags(flags) {
+  if (flags.IsMarlin ?? flags.isMarlin) return 'Marlin'
+  if (flags.IsKlipper ?? flags.isKlipper) return 'Klipper'
+  if (flags.IsAliPri ?? flags.IsAlipri ?? flags.isAliPri) return 'AliPri'
+  return ''
+}
+
+function inferConnectionMethodFromString(connectionStr) {
+  const upper = String(connectionStr || '').trim().toUpperCase()
+  if (
+    upper.startsWith('COM') ||
+    upper.startsWith('/DEV/TTY') ||
+    upper.startsWith('/DEV/SERIAL/')
+  ) {
+    return 'COM'
+  }
+  return 'IP'
+}
+
 /**
  * Normalize a single CNC_DTO received from Go backend.
  * Handles both raw objects and JSON-encoded strings (from CNCManager.GetJson).
@@ -125,12 +144,29 @@ export function normalizeMachine(rawInput) {
       (explicitExecuting || (!isStopped && progress > 0 && progress < 100))
   )
 
+  const connection = String(
+    dto.typeOfConnection ||
+      dto.TypeOfConnection ||
+      dto.connectionData ||
+      dto.ConnectionData ||
+      ''
+  ).trim()
+
+  const connectionMethod = String(
+    dto.connectionMethod || dto.ConnectionMethod || ''
+  ).trim() || inferConnectionMethodFromString(connection)
+
+  const firmware =
+    String(dto.firmware || dto.Firmware || dto.Device_Chip_Name || '').trim() ||
+    inferFirmwareFromFlags(flags)
+
   return {
     uniqueKey,
     name: String(dto.CNCName || dto.customName || dto.TARGET_MACHINE_NAME || '').trim(),
     type: String(dto.CncType || dto.printerType || dto.MACHINE_TYPE || '').trim(),
-    chip: String(dto.Device_Chip_Name || '').trim(),
-    connection: String(dto.typeOfConnection || dto.connectionData || dto.ConnectionData || '').trim(),
+    firmware,
+    connection,
+    connectionMethod,
     isConnected,
     isExecuting,
     isPaused,
@@ -152,6 +188,11 @@ export function normalizeMachine(rawInput) {
     light: {
       hasLight: Boolean(lightObj.hasLight ?? lightObj.HasLight),
       rgbLight: Boolean(lightObj.rgbLight ?? lightObj.RgbLight),
+    },
+    flags: {
+      isAliPri: Boolean(flags.IsAliPri ?? flags.IsAlipri ?? flags.isAliPri),
+      isKlipper: Boolean(flags.IsKlipper ?? flags.isKlipper),
+      isMarlin: Boolean(flags.IsMarlin ?? flags.isMarlin),
     },
     extras: normalizeExtras(dto.Extras ?? dto.extras),
   }
@@ -182,39 +223,6 @@ export function applyPrintersPayload(prev, payload) {
   const next = [...prev]
   next[idx] = single
   return next
-}
-
-/**
- * Normalize GetRegistry payload (raw array of CNC_DTO or wrapped { data / machines }).
- */
-export function normalizeRegistryPayload(raw) {
-  let list = []
-  if (Array.isArray(raw)) {
-    list = raw
-  } else if (raw && typeof raw === 'object') {
-    if (Array.isArray(raw.data)) list = raw.data
-    else if (Array.isArray(raw.machines)) list = raw.machines
-  }
-
-  return list
-    .map((item) => {
-      const obj = safeParseObject(item)
-      if (!obj) return null
-      const r = obj.DTO && typeof obj.DTO === 'object' ? { ...obj.DTO, ...obj } : obj
-      return {
-        uniqueKey: String(r.uniqueKey || r.UniqueKey || '').trim(),
-        name: String(r.CNCName || r.customName || r.TARGET_MACHINE_NAME || '').trim(),
-        type: String(r.CncType || r.MACHINE_TYPE || '').trim(),
-        chip: String(r.Device_Chip_Name || '').trim(),
-        connectionMethod: String(
-          r.connectionType || r.ConnectionType || r.typeOfConnection || r.TypeOfConnection || ''
-        ).trim(),
-        connectionData: String(
-          r.connectionData || r.ConnectionData || r.connectionString || r.ConnectionString || ''
-        ).trim(),
-      }
-    })
-    .filter(Boolean)
 }
 
 /**
@@ -291,8 +299,8 @@ export function isFdmMachine(machine) {
 
 export function getAcceptedTaskExtensions(machine) {
   if (!machine) return '.gcode,.gco,.nc'
+  if (machine.storageFilesFMT) return machine.storageFilesFMT
   const t = machine.type.toUpperCase()
   if (t.includes('SLS') || t.includes('SLA')) return '.sl1s,.zip'
-  if (machine.storageFilesFMT) return machine.storageFilesFMT
   return '.gcode,.gco,.nc'
 }

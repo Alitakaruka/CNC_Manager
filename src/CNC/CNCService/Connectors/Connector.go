@@ -48,11 +48,15 @@ func (t *trackCloser) Write(p []byte) (int, error) {
 
 func (t *trackCloser) Close() error {
 	var err error
-	err = t.ReadWriteCloser.Close()
-	t.once.Do(func() {
-		close(t.closed)
-	})
-	return err
+	if t.ReadWriteCloser != nil {
+		err = t.ReadWriteCloser.Close()
+		t.once.Do(func() {
+			close(t.closed)
+		})
+		return err
+
+	}
+	return nil
 }
 
 func (t *trackCloser) WaitClosed() chan struct{} {
