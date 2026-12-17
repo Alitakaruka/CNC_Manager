@@ -49,8 +49,8 @@ type parsedPosition struct {
 // ParseCommand parses a single response line received from a Marlin controller
 // and updates both MarlinDevice telemetry and CNC_DTO state.
 func (m *MarlinDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
-	if dto != nil && dto.TypeOfConnection != "" {
-		m.rememberConnection(dto.TypeOfConnection)
+	if dto != nil && dto.ConnectionString != "" {
+		m.rememberConnection(dto.ConnectionString)
 	}
 	line := normalizeLine(command)
 	if line == "" {

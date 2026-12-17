@@ -28,39 +28,38 @@ type Config struct {
 }
 
 func GetConfig(path string) *Config {
-	file, ex := os.ReadFile(path)
-
-	if ex != nil {
-		log.Printf("Error to load config file:%v", ex)
+	file, err := os.ReadFile(path)
+	if err != nil {
+		log.Printf("Error loading config file: %v", err)
 		return nil
 	}
-	config := Config{}
-	if ex = yaml.Unmarshal(file, &config); ex != nil {
-		log.Printf("Error unmarshal config:%v", ex)
+	var config Config
+	if err = yaml.Unmarshal(file, &config); err != nil {
+		log.Printf("Error unmarshaling config: %v", err)
 		return nil
 	}
 	return &config
 }
 
-func ValidVersion(FirmwareVersion string) error {
-	split := strings.Split(FirmwareVersion, ".")
+func ValidVersion(firmwareVersion string) error {
+	split := strings.Split(firmwareVersion, ".")
 	if len(split) != 3 {
-		return errors.New("strange version:" + FirmwareVersion)
+		return errors.New("strange version:" + firmwareVersion)
 	}
-	Pmajor, _ := strconv.Atoi(split[0])
-	Pminor, _ := strconv.Atoi(split[1])
+	pMajor, _ := strconv.Atoi(split[0])
+	pMinor, _ := strconv.Atoi(split[1])
 
-	AppArr := strings.Split(version, ".")
-	if len(split) != 3 {
-		return errors.New("strange version:" + FirmwareVersion)
+	appArr := strings.Split(version, ".")
+	if len(appArr) != 3 {
+		return errors.New("strange version:" + firmwareVersion)
 	}
-	Amajor, _ := strconv.Atoi(AppArr[0])
-	Aminor, _ := strconv.Atoi(AppArr[1])
+	aMajor, _ := strconv.Atoi(appArr[0])
+	aMinor, _ := strconv.Atoi(appArr[1])
 
-	if Pmajor > Amajor {
+	if pMajor > aMajor {
 		return errors.New("major is must")
 	}
-	if Pminor > Aminor {
+	if pMinor > aMinor {
 		return errors.New("minor is must")
 	}
 	return nil

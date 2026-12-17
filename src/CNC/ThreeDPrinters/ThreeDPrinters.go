@@ -7,19 +7,19 @@ import (
 	"CNCManager/src/CNC/ThreeDPrinters/TypeOfPrinters/FMD/Marlin"
 )
 
-func InitDeviceByCommand(command []byte) (CNCService.Heandles, bool) {
+func InitDeviceByCommand(command []byte) (CNCService.Handles, bool) {
 	if AliPri.IsAlipriPackage(command) {
 		device := AliPri.AliPriDevice{}
-		return device.GetHeandles(), true
+		return device.GetHandles(), true
 	}
 	if Marlin.IsMarlinPackage(command) {
 		device := Marlin.MarlinDevice{}
-		return device.GetHeandles(), true
+		return device.GetHandles(), true
 	}
 	if klipper.IsKlipperPackage(command) {
 		device := klipper.KlipperDevice{}
-		return device.GetHeandles(), true
+		return device.GetHandles(), true
 	}
 
-	return CNCService.Heandles{}, false
+	return CNCService.Handles{}, false
 }

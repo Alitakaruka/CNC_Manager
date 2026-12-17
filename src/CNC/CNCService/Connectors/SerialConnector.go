@@ -2,77 +2,63 @@ package Connectors
 
 import (
 	"context"
-	"math"
 	"strconv"
 	"time"
 
-	Serial "go.bug.st/serial"
+	serial "go.bug.st/serial"
 )
 
 type SerialConnector struct {
 	trackCloser
-	serialPort Serial.Port
+	serialPort serial.Port
 	PortName   string
 	BaudRate   int
 }
 
-func NewSerialConnector(PortName string, BaudRate int) *SerialConnector {
-	return &SerialConnector{PortName: PortName, BaudRate: BaudRate}
+func NewSerialConnector(portName string, baudRate int) *SerialConnector {
+	return &SerialConnector{PortName: portName, BaudRate: baudRate}
 }
 
-func round(f float64) float64 {
-	return math.Floor(f + 0.5)
-}
-
-func (SC *SerialConnector) Connect() error {
-	mode := Serial.Mode{
-		BaudRate: SC.BaudRate,
+func (sc *SerialConnector) Connect() error {
+	mode := serial.Mode{
+		BaudRate: sc.BaudRate,
 		DataBits: 8,
-		StopBits: Serial.OneStopBit,
-		// :       1,
-		Parity: Serial.NoParity,
+		StopBits: serial.OneStopBit,
+		Parity:   serial.NoParity,
 	}
 
-	// fmt.Printf("uint(round(float64(options.InterCharacterTimeout)/100.0) * 100): %v\n", uint(round(float64(options.InterCharacterTimeout)/100.0)*100))
-
-	port, ex := Serial.Open(SC.PortName, &mode)
-	if ex != nil {
-		return ex
+	port, err := serial.Open(sc.PortName, &mode)
+	if err != nil {
+		return err
 	}
-	SC.serialPort = port
-
-	SC.trackCloser.InitTracker(port)
+	sc.serialPort = port
+	sc.trackCloser.InitTracker(port)
 	return nil
 }
 
-func (SC *SerialConnector) GetConnectionString() string {
-	return SC.PortName + ":" + strconv.Itoa(SC.BaudRate)
+func (sc *SerialConnector) GetConnectionString() string {
+	return sc.PortName + ":" + strconv.Itoa(sc.BaudRate)
 }
 
-func (SC *SerialConnector) Reconnect() error {
-	if SC.ReadWriteCloser != nil {
-		SC.Close()
+func (sc *SerialConnector) Reconnect() error {
+	if sc.ReadWriteCloser != nil {
+		sc.Close()
 	}
-
-	ex := SC.Connect()
-	if ex != nil {
-		return ex
-	}
-	return nil
+	return sc.Connect()
 }
 
-func (SC *SerialConnector) ReadWithContext(ctx context.Context) []byte {
-	SC.serialPort.SetReadTimeout(time.Millisecond * 100)
+func (sc *SerialConnector) ReadWithContext(ctx context.Context) []byte {
+	sc.serialPort.SetReadTimeout(100 * time.Millisecond)
 	result := make([]byte, 0, 1024)
 	buf := make([]byte, 128)
 
 	for {
 		select {
 		case <-ctx.Done():
-			SC.serialPort.SetReadTimeout(Serial.NoTimeout)
+			sc.serialPort.SetReadTimeout(serial.NoTimeout)
 			return result
 		default:
-			n, _ := SC.serialPort.Read(buf)
+			n, _ := sc.serialPort.Read(buf)
 			if n > 0 {
 				result = append(result, buf[:n]...)
 			}

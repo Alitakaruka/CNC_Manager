@@ -49,8 +49,8 @@ type marlinExtrasJSON struct {
 }
 
 type MarlinDevice struct {
-	coreHeandles CNCService.CoreHeandles
-	mut          sync.Mutex
+	coreHandles CNCService.CoreHandles
+	mut         sync.Mutex
 
 	Extruder1 HeaterState
 	Extruder2 HeaterState
@@ -156,22 +156,19 @@ func MarlinReadCommands(txBytes []byte) []string {
 	return result
 }
 
-func (m *MarlinDevice) GetHeandles() CNCService.Heandles {
-	return CNCService.Heandles{
+func (m *MarlinDevice) GetHandles() CNCService.Handles {
+	return CNCService.Handles{
 		Init:            m.Init,
 		GetJsonData:     m.GetJsonData,
 		ParseCommand:    m.ParseCommand,
 		PrepareCommands: m.PrepareCommands,
 		ExecuteTask:     m.ExecuteTask,
-		SetHandShake: func(heandles CNCService.CoreHeandles) {
-			m.coreHeandles = heandles
+		SetHandShake: func(handles CNCService.CoreHandles) {
+			m.coreHandles = handles
 		},
-
-		SyncBuffers:     m.SyncBuffers,
-		CheckConnection: nil,
-		StartWatchcDog:  nil,
+		SyncBuffers: m.SyncBuffers,
 		SendGCode: func(command []byte) error {
-			return m.coreHeandles.SendMessage(append(command, []byte(EndOfData)...))
+			return m.coreHandles.SendMessage(append(command, []byte(EndOfData)...))
 		},
 	}
 }
@@ -181,13 +178,13 @@ func (m *MarlinDevice) Init() error {
 	m.ensureMapsLocked()
 	m.mut.Unlock()
 
-	limitSetings := CNCService.TransmitterSettings{
+	limitSettings := CNCService.TransmitterSettings{
 		LimitPerCommand: 128,
 		FreeSpace:       DefaultCommandBuffer,
 		ByCommands:      true,
 	}
 
-	m.coreHeandles.InitTransitter(limitSetings)
+	m.coreHandles.InitTransmitter(limitSettings)
 
 	initCommands := []string{
 		GetFirmwareInfo,
@@ -626,33 +623,33 @@ func (m *MarlinDevice) ack() {
 	m.mut.Lock()
 	m.ackSeq++
 	m.mut.Unlock()
-	if m.coreHeandles.DeviceACK != nil {
-		m.coreHeandles.DeviceACK()
+	if m.coreHandles.DeviceACK != nil {
+		m.coreHandles.DeviceACK()
 	}
 }
 
 func (m *MarlinDevice) notifyChanged() {
-	if m.coreHeandles.ModifyChange != nil {
-		m.coreHeandles.ModifyChange()
+	if m.coreHandles.ModifyChange != nil {
+		m.coreHandles.ModifyChange()
 	}
 }
 
 func (m *MarlinDevice) writeLog(level, msg string) {
-	if msg != "" && m.coreHeandles.WriteLog != nil {
-		m.coreHeandles.WriteLog(level, msg)
+	if msg != "" && m.coreHandles.WriteLog != nil {
+		m.coreHandles.WriteLog(level, msg)
 	}
 }
 
 func (m *MarlinDevice) sendCommand(cmd string) error {
-	if m.coreHeandles.SendMessage == nil {
+	if m.coreHandles.SendMessage == nil {
 		return nil
 	}
-	return m.coreHeandles.SendMessage([]byte(cmd + EndOfData))
+	return m.coreHandles.SendMessage([]byte(cmd + EndOfData))
 }
 
 func (m *MarlinDevice) closeConn(reason string) {
-	if m.coreHeandles.Close != nil {
-		m.coreHeandles.Close(reason)
+	if m.coreHandles.Close != nil {
+		m.coreHandles.Close(reason)
 	}
 }
 

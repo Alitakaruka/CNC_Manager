@@ -17,9 +17,9 @@ const (
 )
 
 type KlipperDevice struct {
-	mut          sync.Mutex
-	coreHeandles CNCService.CoreHeandles
-	Extruder1    struct {
+	mut         sync.Mutex
+	coreHandles CNCService.CoreHandles
+	Extruder1   struct {
 		CurTemp  float32
 		NeedTemp float32
 	}
@@ -38,71 +38,56 @@ type KlipperDevice struct {
 func IsKlipperPackage(pkg []byte) bool {
 	reader := bytes.NewReader(pkg)
 	decoder := json.NewDecoder(reader)
-	pac := Package{}
-	err := decoder.Decode(&pac)
-
-	return err == nil
+	var pac Package
+	return decoder.Decode(&pac) == nil
 }
 
-func (K *KlipperDevice) GetHeandles() CNCService.Heandles {
-	return CNCService.Heandles{
-		Init:            K.Init,
-		GetJsonData:     K.GetJsonData,
-		ParseCommand:    K.ParseCommand,
-		PrepareCommands: K.PrepareCommands,
-		ExecuteTask:     K.ExecuteTask,
-		SetHandShake: func(heandles CNCService.CoreHeandles) {
-			K.coreHeandles = heandles
+func (k *KlipperDevice) GetHandles() CNCService.Handles {
+	return CNCService.Handles{
+		Init:            k.Init,
+		GetJsonData:     k.GetJsonData,
+		ParseCommand:    k.ParseCommand,
+		PrepareCommands: k.PrepareCommands,
+		ExecuteTask:     k.ExecuteTask,
+		SetHandShake: func(handles CNCService.CoreHandles) {
+			k.coreHandles = handles
 		},
-		SyncBuffers:     K.SyncBuffers,
-		CheckConnection: nil,
-		StartWatchcDog:  nil,
-		SendGCode:       nil,
+		SyncBuffers: k.SyncBuffers,
 	}
 }
 
-func (K *KlipperDevice) Init() error {
-	// K.coreHeandles.SetLimitsByWriting(1024, 1024, false)
-	K.coreHeandles.SendMessage([]byte(startUpdateDevices))
+func (k *KlipperDevice) Init() error {
+	k.coreHandles.SendMessage([]byte(startUpdateDevices))
 	return nil
 }
 
-func AliPriReadCommands(TxBytes []byte) []string {
-	return nil
-}
-
-func (K *KlipperDevice) GetJsonData() any {
+func (k *KlipperDevice) GetJsonData() any {
 	var jsonData struct {
 		NozzleTemp string        `json:"nozzleTemp"`
 		BedTemp    string        `json:"bedTemp"`
 		Fans       map[int]uint8 `json:"fans"`
 	}
 
-	K.mut.Lock()
-	jsonData.NozzleTemp = fmt.Sprintf("%f", K.Extruder1.CurTemp) + " / " + fmt.Sprintf("%f", (K.Extruder1.NeedTemp))
-	jsonData.BedTemp = fmt.Sprintf("%f", (K.Bed.CurTemp)) + " / " + fmt.Sprintf("%f", (K.Bed.NeedTemp))
+	k.mut.Lock()
+	jsonData.NozzleTemp = fmt.Sprintf("%f / %f", k.Extruder1.CurTemp, k.Extruder1.NeedTemp)
+	jsonData.BedTemp = fmt.Sprintf("%f / %f", k.Bed.CurTemp, k.Bed.NeedTemp)
 
-	jsonData.Fans = make(map[int]uint8, len(K.Fans))
-	for k, v := range K.Fans {
-		jsonData.Fans[k] = v
+	jsonData.Fans = make(map[int]uint8, len(k.Fans))
+	for fanIdx, speed := range k.Fans {
+		jsonData.Fans[fanIdx] = speed
 	}
-	K.mut.Unlock()
+	k.mut.Unlock()
 	return jsonData
 }
 
-func (K *KlipperDevice) PrepareCommands(
-	ctx context.Context,
-	Rx chan string,
-	Tx chan byte,
-) {
+func (k *KlipperDevice) PrepareCommands(ctx context.Context, rx chan string, tx chan byte) {
 	buffer := make([]byte, 0, 1024)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-
-		case b, ok := <-Tx:
+		case b, ok := <-tx:
 			if !ok {
 				return
 			}
@@ -110,28 +95,22 @@ func (K *KlipperDevice) PrepareCommands(
 			buffer = append(buffer, b)
 
 			var pac Package
-
 			if err := json.Unmarshal(buffer, &pac); err == nil {
 				select {
-				case Rx <- string(buffer):
+				case rx <- string(buffer):
 				case <-ctx.Done():
 					return
 				}
-
 				buffer = buffer[:0]
 			}
 		}
 	}
 }
 
-func (K *KlipperDevice) ExecuteTask(task *CNCService.Task) {
+func (k *KlipperDevice) ExecuteTask(task *CNCService.Task) {}
 
-}
-
-func (K *KlipperDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
-
-	// fmt.Printf("command: %v\n", command)
-	pac := Package{}
+func (k *KlipperDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
+	var pac Package
 	if err := json.Unmarshal([]byte(command), &pac); err != nil {
 		return
 	}
@@ -140,34 +119,19 @@ func (K *KlipperDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 	case ProcUpdate:
 		return
 	case UpdatePrinterData:
-		params := NotifyParamsHeaters{}
-		err := json.Unmarshal(pac.Params[0], &params)
-		if err != nil {
+		var params NotifyParamsHeaters
+		if err := json.Unmarshal(pac.Params[0], &params); err != nil {
 			return
 		}
-		K.SetTemps(float32(params.Extruder.Temperature), float32(params.HeaterBed.Power))
-
+		k.SetTemps(float32(params.Extruder.Temperature), float32(params.HeaterBed.Power))
 	case GCodeResponce:
-
 	}
-
-	fmt.Printf("command: %v\n", command)
 }
 
-func (K *KlipperDevice) SetTemps(extruder, bed float32) {
-	K.Extruder1.CurTemp = extruder
-	K.Bed.NeedTemp = bed
-	K.coreHeandles.ModifyChange()
+func (k *KlipperDevice) SetTemps(extruder, bed float32) {
+	k.Extruder1.CurTemp = extruder
+	k.Bed.NeedTemp = bed
+	k.coreHandles.ModifyChange()
 }
 
-func (K *KlipperDevice) CheckConnection(ctx context.Context) {
-
-}
-
-func (K *KlipperDevice) SyncBuffers() {
-
-}
-
-func ParseByDto(dto *CNCService.CNC_DTO, command string) {
-
-}
+func (k *KlipperDevice) SyncBuffers() {}

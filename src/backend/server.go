@@ -2,43 +2,57 @@ package Server
 
 import (
 	cncmanager "CNCManager/src/CNC/CNC_Manager"
-	"embed"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"time"
-
-	_ "modernc.org/sqlite"
 )
-
-// go:embed files/index.html
-var ServerFile embed.FS
 
 type CNCServer struct {
 	Hub     *Hub
 	Manager cncmanager.CNCManager
 	mux     *http.ServeMux
 	port    string
-	Adrr    string
+	Addr    string
 }
 
-func (PS *CNCServer) InitServer(port, addr, sqlPath string, maxlogs int) {
+type uniqueKeyPayload struct {
+	UniqueKey string `json:"uniqueKey"`
+}
 
-	PS.port = port
-	PS.Adrr = addr
+type devicePayload struct {
+	UniqueKey        string `json:"uniqueKey"`
+	CNCName          string `json:"CNCName"`
+	CncType          string `json:"CncType"`
+	ConnectionString string `json:"connectionString"`
+	ConnectionMethod string `json:"connectionMethod"`
+	Firmware         string `json:"firmware"`
+	FileStorage      bool   `json:"fileStorage"`
+	StorageFilesFMT  string `json:"storageFilesFMT"`
+	Immutable        struct {
+		Width  int `json:"width"`
+		Length int `json:"length"`
+		Height int `json:"height"`
+	} `json:"immutable"`
+	Light struct {
+		HasLight bool `json:"hasLight"`
+		RgbLight bool `json:"rgbLight"`
+	} `json:"light"`
+}
 
-	PS.Hub = NewHub(maxlogs)
-	go PS.Hub.Run()
+func (s *CNCServer) InitServer(port, addr, sqlPath string, maxLogs int) {
+	s.port = port
+	s.Addr = addr
 
-	// Service.InitPrinters()
-	PS.Manager.InitManager(sqlPath)
-	PS.mux = http.NewServeMux()
-	// fs := http.FS(ServerFile)
-	// PS.mux.Handle("/", http.FileServer(fs))
-	PS.mux.HandleFunc("/", mainHandled)
-	PS.mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		ServeWs(PS.Hub, PS.WsCallBack, w, r)
+	s.Hub = NewHub(maxLogs)
+	go s.Hub.Run()
+
+	s.Manager.InitManager(sqlPath)
+	s.mux = http.NewServeMux()
+	s.mux.HandleFunc("/", mainHandler)
+	s.mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
+		ServeWs(s.Hub, s.wsCallback, w, r)
 	})
 }
 
@@ -48,310 +62,212 @@ func CatchPanic(context string) {
 	}
 }
 
-func (PS *CNCServer) Serve() {
+func (s *CNCServer) Serve() {
 	defer CatchPanic("main")
 
-	go PS.UpdateLogs()
-	go PS.UpdateTable()
-	go PS.UpdateCNCData()
-	go PS.UpdateStatus()
-	go PS.UpdateTimer()
+	go s.UpdateLogs()
+	go s.UpdateTable()
+	go s.UpdateCNCData()
+	go s.UpdateStatus()
+	go s.UpdateTimer()
 
-	log.Printf("Server started: %s\n", PS.Adrr+":"+PS.port)
-	err := http.ListenAndServe(PS.Adrr+":"+PS.port, PS.mux)
-	if err != nil {
+	log.Printf("Server started: %s\n", s.Addr+":"+s.port)
+	if err := http.ListenAndServe(s.Addr+":"+s.port, s.mux); err != nil {
 		log.Println(err)
 		panic(err)
 	}
-
 }
 
-func mainHandled(w http.ResponseWriter, r *http.Request) {
+func mainHandler(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, "src/backend/files/index.html")
 }
 
-func (PS *CNCServer) WsCallBack(client *Client, message []byte) {
-	Responce := PS.ExecuteWSMessage(message)
-	client.WriteMessage(Responce)
+func (s *CNCServer) wsCallback(client *Client, message []byte) {
+	response := s.ExecuteWSMessage(message)
+	client.WriteMessage(response)
 }
 
-func (PS *CNCServer) ExecuteWSMessage(msg []byte) []byte {
-	var WSmsg WSMessage
-	err := json.Unmarshal([]byte(msg), &WSmsg)
-	if err != nil {
+func (s *CNCServer) ExecuteWSMessage(msg []byte) []byte {
+	var wsMsg WSMessage
+	if err := json.Unmarshal(msg, &wsMsg); err != nil {
 		log.Println(err)
 	}
 
-	fmt.Printf("WSmsg.Type: %v\n", WSmsg.Type)
-	fmt.Printf("msg: %v\n", string(msg))
-	switch WSmsg.Type {
+	switch wsMsg.Type {
 	case "connect":
-		return PS.connect(WSmsg)
+		return s.connect(wsMsg)
 	case "addDevice":
-		return PS.AddDevice(WSmsg)
+		return s.addDevice(wsMsg)
 	case "updateDevice":
-		return PS.UpgradeDevice(WSmsg)
+		return s.updateDevice(wsMsg)
 	case "deleteDevice":
-		return PS.DeleteDevice(WSmsg)
+		return s.deleteDevice(wsMsg)
 	case "disconnect":
-		return PS.disconnect(WSmsg)
+		return s.disconnect(wsMsg)
 	case "reconnect":
-		return PS.reconnect(WSmsg)
+		return s.reconnect(wsMsg)
 	case "GetMachines":
-		return PS.getMachines(WSmsg)
-	case "GetRegistry":
-		return PS.getRegistry(WSmsg)
+		return s.getMachines(wsMsg)
 	case "command":
-		return PS.commandGcode(WSmsg)
+		return s.commandGcode(wsMsg)
 	case "executeTask":
-		return PS.executeTask(WSmsg)
+		return s.executeTask(wsMsg)
 	case "pauseTask", "resumeTask", "stopTask":
-		PS.chargeTaskState(WSmsg, WSmsg.Type)
+		return s.changeTaskState(wsMsg, wsMsg.Type)
 	}
 
-	return WEB_Socket_ERROR(WSmsg.ReqId, "Undefinde command")
+	return wsError(wsMsg.ReqId, "Undefined command")
 }
 
-func (PS *CNCServer) UpdateCNCData() {
-	for {
-		// Send CNC machines data
-		Data := PS.Manager.GetNewCncData()
-		if len(Data) != 0 && string(Data) != "[]" {
-			cncsMsg := fmt.Sprintf(`{"type":"printers","data":%s}`, Data)
-			PS.Hub.Send([]byte(cncsMsg), false)
-		}
+func (s *CNCServer) broadcastMachines(data []byte) {
+	if len(data) != 0 && string(data) != "[]" {
+		msg := fmt.Sprintf(`{"type":"printers","data":%s}`, data)
+		s.Hub.Send([]byte(msg), false)
 	}
 }
 
-func (PS *CNCServer) UpdateTable() {
+func (s *CNCServer) UpdateCNCData() {
 	for {
-		// Send CNC machines data
-		Data := PS.Manager.GetTable()
-		if len(Data) != 0 && string(Data) != "[]" {
-			cncsMsg := fmt.Sprintf(`{"type":"printers","data":%s}`, Data)
-			PS.Hub.Send([]byte(cncsMsg), false)
-		}
+		s.broadcastMachines(s.Manager.GetNewCncData())
 	}
 }
 
-func (PS *CNCServer) UpdateTimer() {
+func (s *CNCServer) UpdateTable() {
 	for {
-		JsonData := PS.Manager.GetTimeChange()
-		dataSec := struct {
+		s.broadcastMachines(s.Manager.GetTable())
+	}
+}
+
+func (s *CNCServer) UpdateTimer() {
+	for {
+		uptime := s.Manager.GetTimeChange()
+		payload := struct {
 			Uptime            string `json:"uptime"`
 			ActiveConnections int    `json:"activeConnections"`
-		}{Uptime: string(JsonData),
-			ActiveConnections: int(PS.Hub.ActiveUsers)}
-		jsonData, _ := json.Marshal(dataSec)
+		}{
+			Uptime:            string(uptime),
+			ActiveConnections: s.Hub.ActiveUsers,
+		}
+		jsonData, _ := json.Marshal(payload)
 
-		// fmt.Printf("PS.Hub.ActiveUsers: %v\n", PS.Hub.ActiveUsers)
 		resp := WSMessage{
 			Type: "systemInfo",
 			Data: jsonData,
 		}
 		res, _ := json.Marshal(resp)
-		// fmt.Printf("res: %v\n", string(res))
-		PS.Hub.Send(res, false)
+		s.Hub.Send(res, false)
 	}
 }
 
-func (PS *CNCServer) UpdateStatus() {
+func (s *CNCServer) UpdateStatus() {
 	for {
-		status := PS.Manager.GetStatus()
-		// fmt.Printf("status: %v\n", string(status))
-		PS.Hub.Send(status, false)
+		status := s.Manager.GetStatus()
+		s.Hub.Send(status, false)
 	}
 }
 
-func (PS *CNCServer) UpdateLogs() {
+func (s *CNCServer) UpdateLogs() {
 	id := uint32(1)
 	for {
-		Log := PS.Manager.GetLog()
-		js := WEB_Socket_LOG(id, uint32(time.Now().Unix()), Log.Level, Log.Message)
+		entry := s.Manager.GetLog()
+		js := wsLog(id, uint32(time.Now().Unix()), entry.Level, entry.Message)
 		id++
-		PS.Hub.Send(js, true)
+		s.Hub.Send(js, true)
 	}
 }
 
-func (PS *CNCServer) connect(msg WSMessage) []byte {
-	key := cncmanager.UniqueKey{}
-	json.Unmarshal(msg.Data, &key)
-	err := PS.Manager.Connect(key.Key)
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+func (s *CNCServer) handleKeyAction(msg WSMessage, action func(key string) error) []byte {
+	var payload uniqueKeyPayload
+	if err := json.Unmarshal(msg.Data, &payload); err != nil {
+		return wsError(msg.ReqId, err.Error())
 	}
-	return WEB_Socket_ACK(msg.ReqId, true)
-}
-
-func (PS *CNCServer) disconnect(msg WSMessage) []byte {
-	fmt.Println(string(msg.Data))
-	con := cncmanager.UniqueKey{}
-	json.Unmarshal(msg.Data, &con)
-
-	err := PS.Manager.Disconnect(con.Key)
-
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	if err := action(payload.UniqueKey); err != nil {
+		return wsError(msg.ReqId, err.Error())
 	}
-	return WEB_Socket_ACK(msg.ReqId, true)
+	return wsAck(msg.ReqId, true)
 }
 
-func (PS *CNCServer) reconnect(msg WSMessage) []byte {
-	con := struct {
-		UniqueKey string `json:"uniqueKey"`
-	}{}
-	json.Unmarshal(msg.Data, &con)
-	err := PS.Manager.Reconnect(con.UniqueKey)
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
-	}
-	return WEB_Socket_ACK(msg.ReqId, true)
+func (s *CNCServer) connect(msg WSMessage) []byte {
+	return s.handleKeyAction(msg, s.Manager.Connect)
 }
 
-func (PS *CNCServer) getMachines(msg WSMessage) []byte {
-	cncsJson := PS.Manager.GetJson()
-	if cncsJson != "" && cncsJson != "[]" {
-		cncsMsg := fmt.Sprintf(`{"type":"printers","data":%s}`, cncsJson)
-		PS.Hub.Send([]byte(cncsMsg), false)
-	}
-	return WEB_Socket_ACK(msg.ReqId, true)
+func (s *CNCServer) disconnect(msg WSMessage) []byte {
+	return s.handleKeyAction(msg, s.Manager.Disconnect)
 }
 
-func (PS *CNCServer) getRegistry(msg WSMessage) []byte {
-	// reg := PS.Manager.GetRegistry()
-	// PS.Hub.Send(reg, false)
-	return WEB_Socket_ACK(msg.ReqId, true)
+func (s *CNCServer) reconnect(msg WSMessage) []byte {
+	return s.handleKeyAction(msg, s.Manager.Reconnect)
 }
 
-func (PS *CNCServer) commandGcode(msg WSMessage) []byte {
-	Command := struct {
+func (s *CNCServer) deleteDevice(msg WSMessage) []byte {
+	return s.handleKeyAction(msg, s.Manager.DeleteDevice)
+}
+
+func (s *CNCServer) getMachines(msg WSMessage) []byte {
+	s.broadcastMachines([]byte(s.Manager.GetJson()))
+	return wsAck(msg.ReqId, true)
+}
+
+func (s *CNCServer) commandGcode(msg WSMessage) []byte {
+	var cmd struct {
 		Gcode     string `json:"gcode"`
 		UniqueKey string `json:"uniqueKey"`
-	}{}
-
-	err := json.Unmarshal(msg.Data, &Command)
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
 	}
-	err = PS.Manager.SendGCode(Command.Gcode, Command.UniqueKey)
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	if err := json.Unmarshal(msg.Data, &cmd); err != nil {
+		return wsError(msg.ReqId, err.Error())
 	}
-	return WEB_Socket_ACK(msg.ReqId, true)
+	if err := s.Manager.SendGCode(cmd.Gcode, cmd.UniqueKey); err != nil {
+		return wsError(msg.ReqId, err.Error())
+	}
+	return wsAck(msg.ReqId, true)
 }
 
-func (PS *CNCServer) executeTask(msg WSMessage) []byte {
-	task := struct {
+func (s *CNCServer) executeTask(msg WSMessage) []byte {
+	var task struct {
 		UniqueKey string `json:"uniqueKey"`
 		FileName  string `json:"fileName"`
 		FileData  []byte `json:"fileData"`
-	}{}
-	err := json.Unmarshal(msg.Data, &task)
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
 	}
-
-	err = PS.Manager.ExecuteTask(task.UniqueKey, task.FileName, (task.FileData))
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	if err := json.Unmarshal(msg.Data, &task); err != nil {
+		return wsError(msg.ReqId, err.Error())
 	}
-	return WEB_Socket_ACK(msg.ReqId, true)
+	if err := s.Manager.ExecuteTask(task.UniqueKey, task.FileName, task.FileData); err != nil {
+		return wsError(msg.ReqId, err.Error())
+	}
+	return wsAck(msg.ReqId, true)
 }
 
-func (PS *CNCServer) chargeTaskState(msg WSMessage, charge string) []byte {
-	dt := struct {
-		UniqueKey string `json:"uniqueKey"`
-	}{}
-	err := json.Unmarshal(msg.Data, &dt)
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
-	}
-
-	switch charge {
+func (s *CNCServer) changeTaskState(msg WSMessage, action string) []byte {
+	switch action {
 	case "pauseTask":
-		err = PS.Manager.PauseTask(dt.UniqueKey)
+		return s.handleKeyAction(msg, s.Manager.PauseTask)
 	case "resumeTask":
-		err = PS.Manager.ResumeTask(dt.UniqueKey)
+		return s.handleKeyAction(msg, s.Manager.ResumeTask)
 	case "stopTask":
-		err = PS.Manager.StopTask(dt.UniqueKey)
+		return s.handleKeyAction(msg, s.Manager.StopTask)
+	default:
+		return wsError(msg.ReqId, "Undefined task action")
 	}
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
-	}
-	return WEB_Socket_ACK(msg.ReqId, true)
 }
 
-func (PS *CNCServer) AddDevice(msg WSMessage) []byte {
-	data := struct {
-		CNCName          string `json:"CNCName"`
-		CncType          string `json:"CncType"`
-		TypeOfConnection string `json:"typeOfConnection"`
-		ConnectionMethod string `json:"connectionMethod"`
-		Firmware         string `json:"firmware"`
-		FileStorage      bool   `json:"fileStorage"`
-		StorageFilesFMT  string `json:"storageFilesFMT"`
-		Immutable        struct {
-			Width  int `json:"width"`
-			Length int `json:"length"`
-			Height int `json:"height"`
-		} `json:"immutable"`
-		Light struct {
-			HasLight bool `json:"hasLight"`
-			RgbLight bool `json:"rgbLight"`
-		} `json:"light"`
-	}{}
+func (s *CNCServer) addDevice(msg WSMessage) []byte {
+	var data devicePayload
 	if err := json.Unmarshal(msg.Data, &data); err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+		return wsError(msg.ReqId, err.Error())
 	}
-	err := PS.Manager.AddDevice(data.CNCName, data.TypeOfConnection)
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	if err := s.Manager.AddDevice(data.CNCName, data.ConnectionString); err != nil {
+		return wsError(msg.ReqId, err.Error())
 	}
-
-	return WEB_Socket_ACK(msg.ReqId, true)
+	return wsAck(msg.ReqId, true)
 }
 
-func (PS *CNCServer) UpgradeDevice(msg WSMessage) []byte {
-	data := struct {
-		UniqueKey        string `json:"uniqueKey"`
-		CNCName          string `json:"CNCName"`
-		CncType          string `json:"CncType"`
-		TypeOfConnection string `json:"typeOfConnection"`
-		ConnectionMethod string `json:"connectionMethod"`
-		Firmware         string `json:"firmware"`
-		FileStorage      bool   `json:"fileStorage"`
-		StorageFilesFMT  string `json:"storageFilesFMT"`
-		Immutable        struct {
-			Width  int `json:"width"`
-			Length int `json:"length"`
-			Height int `json:"height"`
-		} `json:"immutable"`
-		Light struct {
-			HasLight bool `json:"hasLight"`
-			RgbLight bool `json:"rgbLight"`
-		} `json:"light"`
-	}{}
+func (s *CNCServer) updateDevice(msg WSMessage) []byte {
+	var data devicePayload
 	if err := json.Unmarshal(msg.Data, &data); err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+		return wsError(msg.ReqId, err.Error())
 	}
-	err := PS.Manager.UpgradeDevice(data.UniqueKey, data.TypeOfConnection)
-	if err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
+	if err := s.Manager.UpdateDevice(data.UniqueKey, data.ConnectionString); err != nil {
+		return wsError(msg.ReqId, err.Error())
 	}
-
-	return WEB_Socket_ACK(msg.ReqId, true)
-}
-
-func (PS *CNCServer) DeleteDevice(msg WSMessage) []byte {
-	data := struct {
-		UniqueKey string `json:"uniqueKey"`
-	}{}
-	if err := json.Unmarshal(msg.Data, &data); err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
-	}
-	if err := PS.Manager.DeleteDevice(data.UniqueKey); err != nil {
-		return WEB_Socket_ERROR(msg.ReqId, err.Error())
-	}
-
-	return WEB_Socket_ACK(msg.ReqId, true)
+	return wsAck(msg.ReqId, true)
 }

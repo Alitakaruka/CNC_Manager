@@ -6,37 +6,33 @@ import (
 )
 
 type WatchDog struct {
-	ttl  int64
-	stop context.CancelFunc
-	// WG       sync.WaitGroup
-	timer    *time.Timer
-	isStoped chan struct{}
+	ttl       int64
+	stop      context.CancelFunc
+	timer     *time.Timer
+	isStopped chan struct{}
 }
 
-func NewWatchDog(Seconds int64, killFunc func()) *WatchDog {
-
+func NewWatchDog(seconds int64, killFunc func()) *WatchDog {
 	wd := &WatchDog{
-		ttl:      Seconds,
-		isStoped: make(chan struct{}),
+		ttl:       seconds,
+		isStopped: make(chan struct{}),
 	}
 
-	ctx, fn := context.WithCancel(context.Background())
-	wd.stop = fn
+	ctx, cancel := context.WithCancel(context.Background())
+	wd.stop = cancel
+	wd.timer = time.NewTimer(time.Second * time.Duration(seconds))
 
-	wd.timer = time.NewTimer(time.Second * time.Duration(Seconds))
 	go func() {
 		for {
 			select {
 			case <-wd.timer.C:
-				close(wd.isStoped)
+				close(wd.isStopped)
 				if killFunc != nil {
 					killFunc()
 				}
 				return
 			case <-ctx.Done():
-				// fmt.Println("WD stop!")
-				// wd.WG.Done()
-				close(wd.isStoped)
+				close(wd.isStopped)
 				if !wd.timer.Stop() {
 					select {
 					case <-wd.timer.C:
@@ -47,22 +43,19 @@ func NewWatchDog(Seconds int64, killFunc func()) *WatchDog {
 				return
 			}
 		}
-
 	}()
 
 	return wd
 }
 
 func (wd *WatchDog) Wait() chan struct{} {
-	return wd.isStoped
+	return wd.isStopped
 }
 
 func (wd *WatchDog) Alive() {
 	if wd == nil {
 		return
 	}
-	// log.Println(string(debug.Stack()))
-	// log.Println("alive")
 	wd.timer.Reset(time.Second * time.Duration(wd.ttl))
 }
 
@@ -71,7 +64,6 @@ func (wd *WatchDog) Close() {
 		return
 	}
 	wd.Alive()
-	// wd.WG.Done()
 	if wd.stop != nil {
 		wd.stop()
 	}

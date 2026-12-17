@@ -1,9 +1,8 @@
 package main
 
 import (
-	// "CNCManager/src/Service"
 	"CNCManager/src/Service"
-	TDServer "CNCManager/src/backend"
+	server "CNCManager/src/backend"
 )
 
 func main() {
@@ -22,7 +21,7 @@ func main() {
 		sqlPath = config.Database.Path
 	}
 
-	server := TDServer.CNCServer{}
-	server.InitServer(port, addr, sqlPath, maxLogs)
-	server.Serve()
+	srv := server.CNCServer{}
+	srv.InitServer(port, addr, sqlPath, maxLogs)
+	srv.Serve()
 }

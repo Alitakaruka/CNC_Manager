@@ -20,10 +20,9 @@ const (
 )
 
 type AliPriDevice struct {
-	watchDog     *CNCService.WatchDog
-	coreHeandles CNCService.CoreHeandles
-	mut          sync.Mutex
-	Extruder1    struct {
+	coreHandles CNCService.CoreHandles
+	mut         sync.Mutex
+	Extruder1   struct {
 		CurTemp  int
 		NeedTemp int
 	}
@@ -43,56 +42,54 @@ func IsAlipriPackage(pkg []byte) bool {
 	return len(AliPriReadCommands(pkg)) > 1
 }
 
-func (A *AliPriDevice) GetHeandles() CNCService.Heandles {
-	return CNCService.Heandles{
-		Init:            A.Init,
-		GetJsonData:     A.GetJsonData,
-		ParseCommand:    A.ParseCommand,
-		PrepareCommands: A.PrepareCommands,
-		ExecuteTask:     A.ExecuteTask,
-		SetHandShake: func(heandles CNCService.CoreHeandles) {
-			A.coreHeandles = heandles
+func (a *AliPriDevice) GetHandles() CNCService.Handles {
+	return CNCService.Handles{
+		Init:            a.Init,
+		GetJsonData:     a.GetJsonData,
+		ParseCommand:    a.ParseCommand,
+		PrepareCommands: a.PrepareCommands,
+		ExecuteTask:     a.ExecuteTask,
+		SetHandShake: func(handles CNCService.CoreHandles) {
+			a.coreHandles = handles
 		},
-		SyncBuffers:     A.SyncBuffers,
-		CheckConnection: A.CheckConnection,
-		StartWatchcDog:  A.StartWatchcDog,
+		SyncBuffers:     a.SyncBuffers,
+		CheckConnection: a.CheckConnection,
+		StartWatchDog:   a.StartWatchDog,
 		SendGCode: func(command []byte) error {
-			return A.coreHeandles.SendMessage(append(command, []byte(EndOfData)...))
+			return a.coreHandles.SendMessage(append(command, []byte(EndOfData)...))
 		},
 	}
 }
 
-func (A *AliPriDevice) StartWatchcDog() *CNCService.WatchDog {
+func (a *AliPriDevice) StartWatchDog() *CNCService.WatchDog {
 	return CNCService.NewWatchDog(10, func() {
-		A.coreHeandles.Close("The machine timeot!")
+		a.coreHandles.Close("The machine timeout!")
 	})
 }
-func (A *AliPriDevice) Init() error {
-	limitSetings := CNCService.TransmitterSettings{
+
+func (a *AliPriDevice) Init() error {
+	limitSettings := CNCService.TransmitterSettings{
 		LimitPerCommand: 128,
 		FreeSpace:       128,
 		ByCommands:      false,
 	}
 
-	A.coreHeandles.InitTransitter(limitSetings)
+	a.coreHandles.InitTransmitter(limitSettings)
+	a.Fans = make(map[int]uint8)
 
-	A.Fans = make(map[int]uint8)
-
-	err := A.coreHeandles.SendMessage([]byte(EndOfData + Identification + EndOfData))
-	if err != nil {
+	if err := a.coreHandles.SendMessage([]byte(EndOfData + Identification + EndOfData)); err != nil {
 		return err
 	}
-	err = A.coreHeandles.SendMessage([]byte(EndOfData + SYNC + EndOfData))
-	if err != nil {
+	if err := a.coreHandles.SendMessage([]byte(EndOfData + SYNC + EndOfData)); err != nil {
 		return err
 	}
 	return nil
 }
 
-func AliPriReadCommands(TxBytes []byte) []string {
+func AliPriReadCommands(txBytes []byte) []string {
 	command := make([]byte, 0, 128)
 	result := make([]string, 0, 20)
-	for _, b := range TxBytes {
+	for _, b := range txBytes {
 		command = append(command, b)
 		if bytes.HasSuffix(command, []byte(EndOfData)) {
 			result = append(result, string(command))
@@ -102,48 +99,47 @@ func AliPriReadCommands(TxBytes []byte) []string {
 	return result
 }
 
-func (A *AliPriDevice) GetJsonData() any {
+func (a *AliPriDevice) GetJsonData() any {
 	var jsonData struct {
 		NozzleTemp string        `json:"nozzleTemp"`
 		BedTemp    string        `json:"bedTemp"`
 		Fans       map[int]uint8 `json:"fans"`
 	}
 
-	A.mut.Lock()
-	jsonData.NozzleTemp = strconv.Itoa(A.Extruder1.CurTemp) + " / " + strconv.Itoa(A.Extruder1.NeedTemp)
-	jsonData.BedTemp = strconv.Itoa(A.Bed.CurTemp) + " / " + strconv.Itoa(A.Bed.NeedTemp)
+	a.mut.Lock()
+	jsonData.NozzleTemp = strconv.Itoa(a.Extruder1.CurTemp) + " / " + strconv.Itoa(a.Extruder1.NeedTemp)
+	jsonData.BedTemp = strconv.Itoa(a.Bed.CurTemp) + " / " + strconv.Itoa(a.Bed.NeedTemp)
 
-	jsonData.Fans = make(map[int]uint8, len(A.Fans))
-	for k, v := range A.Fans {
+	jsonData.Fans = make(map[int]uint8, len(a.Fans))
+	for k, v := range a.Fans {
 		jsonData.Fans[k] = v
 	}
-	A.mut.Unlock()
+	a.mut.Unlock()
 	return jsonData
 }
 
-func (A *AliPriDevice) PrepareCommands(ctx context.Context, Rx chan string, Tx chan byte) {
+func (a *AliPriDevice) PrepareCommands(ctx context.Context, rx chan string, tx chan byte) {
 	command := make([]byte, 0, 128)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case b := <-Tx:
+		case b := <-tx:
 			command = append(command, b)
 			if bytes.HasSuffix(command, []byte(EndOfData)) {
-				Rx <- string(command)
+				rx <- string(command)
 				command = command[:0]
 			}
 		}
 	}
 }
-func (A *AliPriDevice) ExecuteTask(task *CNCService.Task) {
-	A.coreHeandles.WriteLog(CNCService.LogLevelInformation, "start printing!")
+
+func (a *AliPriDevice) ExecuteTask(task *CNCService.Task) {
+	a.coreHandles.WriteLog(CNCService.LogLevelInformation, "start printing!")
 	lines := strings.Split(string(task.File), "\n")
-	CurrentCommands := 0
+	currentCommands := 0
 	for _, line := range lines {
-
 		task.Wait()
-
 		if task.IsCancel() {
 			return
 		}
@@ -151,21 +147,17 @@ func (A *AliPriDevice) ExecuteTask(task *CNCService.Task) {
 		if res == "" || res == EndOfData {
 			continue
 		}
-		err := A.coreHeandles.SendMessage([]byte(res + EndOfData))
-
-		if err != nil {
-			A.coreHeandles.WriteLog(CNCService.LogLevelError, err.Error())
+		if err := a.coreHandles.SendMessage([]byte(res + EndOfData)); err != nil {
+			a.coreHandles.WriteLog(CNCService.LogLevelError, err.Error())
 			log.Println(err)
 		}
-		CurrentCommands++
-		p := CurrentCommands / len(lines)
-		task.SetProgress(float32(p))
+		currentCommands++
+		progress := currentCommands / len(lines)
+		task.SetProgress(float32(progress))
 	}
-
 }
 
-func (A *AliPriDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
-
+func (a *AliPriDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 	prefix := command[:strings.Index(command, ":")+1]
 	dataStr := strings.TrimSpace(command[strings.Index(command, ":")+1:])
 	command, _ = strings.CutSuffix(command, EndOfData)
@@ -174,76 +166,68 @@ func (A *AliPriDevice) ParseCommand(dto *CNCService.CNC_DTO, command string) {
 		return
 	}
 	if command == BufferACK {
-		A.coreHeandles.DeviceACK()
+		a.coreHandles.DeviceACK()
 		return
 	}
-	copydto := *dto
+	copyDto := *dto
 	ParseByDto(dto, command)
-	if copydto != *dto {
-		A.coreHeandles.ModifyChange()
+	if copyDto != *dto {
+		a.coreHandles.ModifyChange()
 		return
 	}
 
 	switch prefix {
 	case Error:
-		A.coreHeandles.WriteLog(CNCService.LogLevelError, dataStr)
+		a.coreHandles.WriteLog(CNCService.LogLevelError, dataStr)
 	case Warning:
-		A.coreHeandles.WriteLog(CNCService.LogLevelWarning, dataStr)
+		a.coreHandles.WriteLog(CNCService.LogLevelWarning, dataStr)
 	case Information:
-		A.coreHeandles.WriteLog(CNCService.LogLevelInformation, dataStr)
+		a.coreHandles.WriteLog(CNCService.LogLevelInformation, dataStr)
 	case Success:
-		A.coreHeandles.WriteLog(CNCService.LogLevelSuccess, dataStr)
-	case FileReadPrefix:
+		a.coreHandles.WriteLog(CNCService.LogLevelSuccess, dataStr)
 	case MyBufferLen:
 		dataInt, _ := strconv.Atoi(dataStr)
-		limitSetings := CNCService.TransmitterSettings{
+		limitSettings := CNCService.TransmitterSettings{
 			LimitPerCommand: 128,
 			FreeSpace:       dataInt,
 			ByCommands:      false,
 		}
-
-		A.coreHeandles.InitTransitter(limitSetings)
+		a.coreHandles.InitTransmitter(limitSettings)
 	}
 
 	switch prefix {
 	case ExtruderTempPref:
-		strs := strings.Split(dataStr, "/")
-		if len(strs) == 2 {
-			A.Extruder1.CurTemp, _ = strconv.Atoi(strs[0])
-			A.Extruder1.NeedTemp, _ = strconv.Atoi(strs[1])
+		parts := strings.Split(dataStr, "/")
+		if len(parts) == 2 {
+			a.Extruder1.CurTemp, _ = strconv.Atoi(parts[0])
+			a.Extruder1.NeedTemp, _ = strconv.Atoi(parts[1])
 		}
-		A.coreHeandles.ModifyChange()
+		a.coreHandles.ModifyChange()
 	case BedTempPref:
-		strs := strings.Split(dataStr, "/")
-
-		if len(strs) == 2 {
-			A.Bed.CurTemp, _ = strconv.Atoi(strs[0])
-			A.Bed.NeedTemp, _ = strconv.Atoi(strs[1])
-		} else {
-			fmt.Printf("Prefix: %v\n", prefix)
-			fmt.Printf("dataStr: %v\n", dataStr)
+		parts := strings.Split(dataStr, "/")
+		if len(parts) == 2 {
+			a.Bed.CurTemp, _ = strconv.Atoi(parts[0])
+			a.Bed.NeedTemp, _ = strconv.Atoi(parts[1])
 		}
-		A.coreHeandles.ModifyChange()
+		a.coreHandles.ModifyChange()
 	case FanSpeedPref:
 		var index int
 		var value uint8
 		_, err := fmt.Sscanf(prefix+dataStr, FanSpeed, &index, &value)
 		if err != nil {
 			log.Println(err)
-			A.coreHeandles.WriteLog(CNCService.LogLevelError, err.Error())
+			a.coreHandles.WriteLog(CNCService.LogLevelError, err.Error())
 		}
-		if A.Fans != nil {
-			A.mut.Lock()
-
-			A.Fans[index] = uint8(value)
-			A.mut.Unlock()
-
+		if a.Fans != nil {
+			a.mut.Lock()
+			a.Fans[index] = value
+			a.mut.Unlock()
 		}
-		A.coreHeandles.ModifyChange()
+		a.coreHandles.ModifyChange()
 	}
 }
 
-func (A *AliPriDevice) CheckConnection(ctx context.Context) {
+func (a *AliPriDevice) CheckConnection(ctx context.Context) {
 	checker := time.NewTicker(5 * time.Second)
 	defer checker.Stop()
 	for {
@@ -251,19 +235,17 @@ func (A *AliPriDevice) CheckConnection(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-checker.C:
-			err := A.coreHeandles.SendMessage([]byte(EndOfData))
-			if err != nil {
-				A.coreHeandles.WriteLog(CNCService.LogLevelError, err.Error())
+			if err := a.coreHandles.SendMessage([]byte(EndOfData)); err != nil {
+				a.coreHandles.WriteLog(CNCService.LogLevelError, err.Error())
 				log.Println(err)
 			}
 		}
 	}
 }
 
-func (A *AliPriDevice) SyncBuffers() {
-	err := A.coreHeandles.SendMessage([]byte(EndOfData + SYNC + EndOfData))
-	if err != nil {
-		A.coreHeandles.WriteLog(CNCService.LogLevelError, err.Error())
+func (a *AliPriDevice) SyncBuffers() {
+	if err := a.coreHandles.SendMessage([]byte(EndOfData + SYNC + EndOfData)); err != nil {
+		a.coreHandles.WriteLog(CNCService.LogLevelError, err.Error())
 		log.Println(err)
 	}
 }
@@ -291,6 +273,5 @@ func ParseByDto(dto *CNCService.CNC_DTO, command string) {
 		dto.Immutable.Length = dataInt
 	case MyHeight:
 		dto.Immutable.Height = dataInt
-		// A.Core.sendFilePage(Command)
 	}
 }

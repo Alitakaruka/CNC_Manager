@@ -3,7 +3,6 @@ package Connectors
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net"
@@ -16,27 +15,27 @@ import (
 
 type IPConnector struct {
 	trackCloser
-	conn   net.Conn
-	Adress string
-	Port   string
+	conn    net.Conn
+	Address string
+	Port    string
 }
 
-func (C *IPConnector) Write(p []byte) (int, error) {
-	if C.conn == nil {
-		return C.trackCloser.Write(p)
+func (c *IPConnector) Write(p []byte) (int, error) {
+	if c.conn == nil {
+		return c.trackCloser.Write(p)
 	}
 
-	C.Wmu.Lock()
-	defer C.Wmu.Unlock()
+	c.Wmu.Lock()
+	defer c.Wmu.Unlock()
 
-	if err := C.conn.SetWriteDeadline(time.Now().Add(15 * time.Second)); err != nil {
+	if err := c.conn.SetWriteDeadline(time.Now().Add(15 * time.Second)); err != nil {
 		return 0, err
 	}
-	defer C.conn.SetWriteDeadline(time.Time{})
+	defer c.conn.SetWriteDeadline(time.Time{})
 
 	total := 0
 	for total < len(p) {
-		n, err := C.conn.Write(p[total:])
+		n, err := c.conn.Write(p[total:])
 		total += n
 		if err != nil {
 			log.Printf("[IP-WRITE] error writing %d bytes: %v", len(p), err)
@@ -66,7 +65,6 @@ func (w *WSReadWriteCloser) Read(p []byte) (int, error) {
 		}
 
 		n, err := w.reader.Read(p)
-
 		if err == io.EOF {
 			w.reader = nil
 			if n > 0 {
@@ -80,9 +78,7 @@ func (w *WSReadWriteCloser) Read(p []byte) (int, error) {
 }
 
 func (w *WSReadWriteCloser) Write(p []byte) (int, error) {
-
-	err := w.conn.WriteMessage(websocket.BinaryMessage, p)
-	if err != nil {
+	if err := w.conn.WriteMessage(websocket.BinaryMessage, p); err != nil {
 		return 0, err
 	}
 	return len(p), nil
@@ -92,23 +88,22 @@ func (w *WSReadWriteCloser) Close() error {
 	return w.conn.Close()
 }
 
-func NewIpConnector(Adress, port string) *IPConnector {
-	return &IPConnector{Adress: Adress, Port: port}
+func NewIpConnector(address, port string) *IPConnector {
+	return &IPConnector{Address: address, Port: port}
 }
 
-func (SC *IPConnector) Connect() error {
-	fmt.Printf("SC.Adress: %v\n", SC.Adress)
-	fmt.Printf("SC.Port: %v\n", SC.Port)
-
-	if strings.TrimSpace(SC.Adress) == "" {
-		return errors.New("empty adress")
+func (c *IPConnector) Connect() error {
+	if strings.TrimSpace(c.Address) == "" {
+		return errors.New("empty address")
 	}
 
-	if strings.Contains(SC.Adress, "ws:") {
-		return SC.ConnectWS()
+	if strings.Contains(c.Address, "ws:") || strings.Contains(c.Address, "wss:") {
+		return c.ConnectWS()
 	}
-	ctx, cancale := context.WithTimeout(context.Background(), time.Second*5)
-	defer cancale()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
 	dialer := net.Dialer{
 		KeepAliveConfig: net.KeepAliveConfig{
 			Enable:   true,
@@ -117,65 +112,56 @@ func (SC *IPConnector) Connect() error {
 			Count:    12,
 		},
 	}
-	adr := SC.Adress + ":" + SC.Port
-	conn, err := dialer.DialContext(ctx, "tcp", adr)
+
+	addr := c.Address + ":" + c.Port
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		_ = tcpConn.SetNoDelay(true)
 	}
-	SC.conn = conn
-	fmt.Printf("conn: %v\n", conn)
-	SC.trackCloser.InitTracker(conn)
+	c.conn = conn
+	c.trackCloser.InitTracker(conn)
 	return nil
 }
 
-func (SC *IPConnector) ConnectWS() error {
-
-	fmt.Printf("SC.Port: %v\n", SC.Port)
-	fmt.Printf("SC.Adress: %v\n", SC.Adress)
-	conn, _, err := websocket.DefaultDialer.Dial(
-		SC.Adress,
-		http.Header{},
-	)
-
+func (c *IPConnector) ConnectWS() error {
+	conn, _, err := websocket.DefaultDialer.Dial(c.Address, http.Header{})
 	if err != nil {
-		return (err)
+		return err
 	}
 
 	wsRwCloser := &WSReadWriteCloser{conn: conn}
-	SC.InitTracker(wsRwCloser)
+	c.InitTracker(wsRwCloser)
 	return nil
 }
 
-func (SC *IPConnector) GetConnectionString() string {
-	return SC.Adress + ":" + SC.Port
+func (c *IPConnector) GetConnectionString() string {
+	return c.Address + ":" + c.Port
 }
-func (SC *IPConnector) Reconnect() error {
-	if SC.ReadWriteCloser != nil {
-		SC.Close()
+
+func (c *IPConnector) Reconnect() error {
+	if c.ReadWriteCloser != nil {
+		c.Close()
 	}
-	ex := SC.Connect()
-	if ex != nil {
-		return ex
-	}
-	return nil
+	return c.Connect()
 }
-func (SC *IPConnector) ReadWithContext(ctx context.Context) []byte {
+
+func (c *IPConnector) ReadWithContext(ctx context.Context) []byte {
 	result := make([]byte, 0, 1024)
-	if SC.conn == nil {
+	if c.conn == nil {
 		return result
 	}
 	buf := make([]byte, 128)
 	for {
-		SC.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		c.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		select {
 		case <-ctx.Done():
-			SC.conn.SetReadDeadline(time.Time{})
+			c.conn.SetReadDeadline(time.Time{})
 			return result
 		default:
-			n, _ := SC.conn.Read(buf)
+			n, _ := c.conn.Read(buf)
 			if n > 0 {
 				result = append(result, buf[:n]...)
 			}

@@ -12,34 +12,29 @@ import (
 )
 
 type Client struct {
-	hub *Hub
-	mut sync.Mutex
-	// The websocket connection.
+	hub  *Hub
+	mut  sync.Mutex
 	conn *websocket.Conn
-
-	// Buffered channel of outbound messages.
 	send chan []byte
 }
 
-func (C *Client) WriteMessage(message []byte) {
-	C.mut.Lock()
-	C.conn.WriteMessage(websocket.TextMessage, message)
-	C.mut.Unlock()
+func (c *Client) WriteMessage(message []byte) {
+	c.mut.Lock()
+	c.conn.WriteMessage(websocket.TextMessage, message)
+	c.mut.Unlock()
 }
 
-// readPump pumps messages from the websocket connection to the hub.
-//
-// The application runs readPump in a per-connection goroutine. The application
-// ensures that there is at most one reader on a connection by executing all
-// reads from this goroutine.
-func (c *Client) ReadPump(callBack func(client *Client, message []byte)) {
+func (c *Client) ReadPump(callback func(client *Client, message []byte)) {
 	defer func() {
 		c.hub.unregister <- c
 		c.conn.Close()
 	}()
-	// c.conn.SetReadLimit(1024)
+
 	c.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
-	c.conn.SetPongHandler(func(string) error { c.conn.SetReadDeadline(time.Now().Add(60 * time.Second)); return nil })
+	c.conn.SetPongHandler(func(string) error {
+		c.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+		return nil
+	})
 
 	for {
 		_, message, err := c.conn.ReadMessage()
@@ -49,29 +44,29 @@ func (c *Client) ReadPump(callBack func(client *Client, message []byte)) {
 			}
 			break
 		}
-		message = bytes.TrimSpace(bytes.Replace(message, []byte{'\n'}, []byte{' '}, -1))
-		callBack(c, message)
+		message = bytes.TrimSpace(bytes.ReplaceAll(message, []byte{'\n'}, []byte{' '}))
+		callback(c, message)
 	}
 }
 
 func (c *Client) WritePump() {
-	ticker := time.NewTicker(time.Second * 10)
+	ticker := time.NewTicker(10 * time.Second)
 	defer func() {
 		ticker.Stop()
 		c.conn.Close()
 	}()
+
 	for {
 		select {
 		case message, ok := <-c.send:
-			c.conn.SetWriteDeadline(time.Now().Add(time.Second * 10))
+			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if !ok {
-				// The hub closed the channel.
 				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
 				return
 			}
 			c.WriteMessage(message)
 		case <-ticker.C:
-			c.conn.SetWriteDeadline(time.Now().Add(time.Second * 10))
+			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return
 			}
@@ -79,43 +74,34 @@ func (c *Client) WritePump() {
 	}
 }
 
-// serveWs handles websocket requests from the peer.
-func ServeWs(hub *Hub, ReadCallBackFunc func(client *Client, message []byte), w http.ResponseWriter, r *http.Request) {
+func ServeWs(hub *Hub, readCallback func(client *Client, message []byte), w http.ResponseWriter, r *http.Request) {
 	upgrader := websocket.Upgrader{}
 	conn, err := upgrader.Upgrade(w, r, nil)
-
 	if err != nil {
 		log.Println(err)
 		return
 	}
+
 	client := &Client{hub: hub, conn: conn, send: make(chan []byte, 1024)}
 	client.hub.register <- client
 
 	go client.WritePump()
-	go client.ReadPump(ReadCallBackFunc)
+	go client.ReadPump(readCallback)
 }
 
 type Hub struct {
-
-	//Current active users
 	ActiveUsers int
-	//Byffer for new or reconnected clients
-	ramBuffer [][]byte
-	// Registered clients.
-	clients map[*Client]bool
-	// Inbound messages from the clients.
-	broadcast chan []byte
-	// Register requests from the clients.
-	register chan *Client
-	// Unregister requests from clients.
-	unregister chan *Client
-	memlen     int
+	ramBuffer   [][]byte
+	clients     map[*Client]bool
+	broadcast   chan []byte
+	register    chan *Client
+	unregister  chan *Client
+	memLen      int
 }
 
-func NewHub(MemoryLength int) *Hub {
-
+func NewHub(memoryLength int) *Hub {
 	return &Hub{
-		memlen:     MemoryLength,
+		memLen:     memoryLength,
 		ramBuffer:  make([][]byte, 0),
 		broadcast:  make(chan []byte),
 		register:   make(chan *Client),
@@ -160,16 +146,11 @@ func (h *Hub) Run() {
 func (h *Hub) Send(msg []byte, saveInMemory bool) {
 	if saveInMemory {
 		h.ramBuffer = append(h.ramBuffer, msg)
-		if len(h.ramBuffer) > h.memlen { //save last 100 massages
+		if len(h.ramBuffer) > h.memLen {
 			h.ramBuffer = h.ramBuffer[1:]
 		}
 	}
 	h.broadcast <- msg
-}
-
-type WSConnection struct {
-	WS    websocket.Conn
-	Mutex sync.Mutex
 }
 
 type WSMessage struct {
@@ -178,45 +159,39 @@ type WSMessage struct {
 	Data  json.RawMessage `json:"data"`
 }
 
-type WSError struct {
-	Type  string `json:"type"`
-	ReqId string `json:"reqId"`
-	Data  struct {
-	} `json:"data"`
-}
-
-func WEB_Socket_ACK(reqId string, ok bool) []byte {
-	responceACk := struct {
+func wsAck(reqId string, ok bool) []byte {
+	responseAck := struct {
 		Type  string `json:"type"`
 		ReqId string `json:"reqId"`
 		Data  struct {
 			Ok bool `json:"ok"`
 		} `json:"data"`
 	}{Type: "ack", ReqId: reqId}
-	responceACk.Data.Ok = ok
-	js, err := json.Marshal(responceACk)
+	responseAck.Data.Ok = ok
+
+	js, err := json.Marshal(responseAck)
 	if err != nil {
 		return []byte{}
 	}
 	return js
 }
 
-func WEB_Socket_ERROR(reqId, msg string) []byte {
-
-	responceError := struct {
+func wsError(reqId, msg string) []byte {
+	responseError := struct {
 		Type    string `json:"type"`
 		ReqId   string `json:"reqId"`
 		Message string `json:"message"`
 	}{Type: "error", ReqId: reqId, Message: msg}
-	js, err := json.Marshal(responceError)
+
+	js, err := json.Marshal(responseError)
 	if err != nil {
 		return []byte{}
 	}
 	return js
 }
 
-func WEB_Socket_LOG(id, Timestamp uint32, level, msg string) []byte {
-	template := struct {
+func wsLog(id, timestamp uint32, level, msg string) []byte {
+	payload := struct {
 		Type string `json:"type"`
 		Data struct {
 			Id        uint32 `json:"id"`
@@ -225,12 +200,12 @@ func WEB_Socket_LOG(id, Timestamp uint32, level, msg string) []byte {
 			Message   string `json:"message"`
 		} `json:"data"`
 	}{Type: "log"}
-	template.Data.Id = id
-	template.Data.Level = level
-	template.Data.Timestamp = Timestamp
-	template.Data.Message = msg
+	payload.Data.Id = id
+	payload.Data.Level = level
+	payload.Data.Timestamp = timestamp
+	payload.Data.Message = msg
 
-	js, err := json.Marshal(template)
+	js, err := json.Marshal(payload)
 	if err != nil {
 		return []byte{}
 	}

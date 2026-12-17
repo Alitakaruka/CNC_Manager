@@ -34,11 +34,8 @@ type CNCCore struct {
 	ReceiveBuffer chan byte
 	commands      chan string
 
-	heandles CNCService.Heandles
-	//currentTask *CNCService.Task
-
+	handles     CNCService.Handles
 	currentTask *CNCService.Task
-	// fileBytes   chan int
 	mutex       sync.RWMutex
 	watchDog    *CNCService.WatchDog
 	Transmitter *CNCService.Transmitter
@@ -46,61 +43,57 @@ type CNCCore struct {
 
 	LogFile *os.File `json:"-"`
 
-	//events
 	IsChange  chan struct{}
 	IsClose   chan struct{}
 	IsTaskEnd chan struct{}
 	Logs      chan CNCService.Log
-
-	oldPosition struct {
-		X float32 `json:"X"`
-		Y float32 `json:"Y"`
-		Z float32 `json:"Z"`
-	}
 }
 
 func NewCNCCore() *CNCCore {
-	Core := CNCCore{IsChange: make(chan struct{}, 1),
+	core := CNCCore{
+		IsChange:      make(chan struct{}, 1),
 		ReceiveBuffer: make(chan byte, 2048),
 		Logs:          make(chan CNCService.Log, 512),
 		IsClose:       make(chan struct{}, 1),
 		IsTaskEnd:     make(chan struct{}),
 		commands:      make(chan string, 100),
 	}
-	return &Core
+	return &core
 }
 
 func (cnc *CNCCore) StartTask(file []byte) error {
 	if cnc.currentTask == nil {
 		cnc.currentTask = CNCService.NewTask(file)
 	} else if !cnc.currentTask.IsCancel() {
-		return errors.New("task already exist")
+		return errors.New("task already exists")
 	}
 
-	setTasks := func(ex bool) {
+	setExecuting := func(executing bool) {
 		cnc.mutex.Lock()
-		cnc.dto.Flags.IsExecutingTask = ex
+		cnc.dto.Flags.IsExecutingTask = executing
 		cnc.mutex.Unlock()
 	}
+
 	go func() {
-		setTasks(true)
-		cnc.heandles.ExecuteTask(cnc.currentTask)
+		setExecuting(true)
+		cnc.handles.ExecuteTask(cnc.currentTask)
 		cnc.currentTask.Finish()
-		setTasks(false)
+		setExecuting(false)
 	}()
+
 	go func() {
 		for {
-			charge, ok := cnc.currentTask.GetCharge()
+			state, ok := cnc.currentTask.GetChange()
 			if !ok {
 				break
 			}
-			cnc.dto.Progress = charge.Progress
-			cnc.dto.Flags.Pause = charge.Paused
-			cnc.dto.Flags.IsStopedTask = charge.Stoped
+			cnc.dto.Progress = state.Progress
+			cnc.dto.Flags.Pause = state.Paused
+			cnc.dto.Flags.IsStoppedTask = state.Stopped
 			cnc.ModifyChange()
-			// fmt.Printf("cnc.dto.Progress: %v\n", cnc.dto.Progress)
 		}
 	}()
+
 	return nil
 }
 
@@ -114,33 +107,31 @@ func (cnc *CNCCore) CNCStart() {
 		case <-cnc.IsClose:
 			return
 		}
-
 	}()
-
 }
 
-func (cnc *CNCCore) readResponces() {
-	if cnc.heandles.ParseCommand == nil {
-		cnc.CloseConnection(`no have a function "ParseCommand"`)
+func (cnc *CNCCore) readResponses() {
+	if cnc.handles.ParseCommand == nil {
+		cnc.CloseConnection(`missing "ParseCommand" handler`)
+		return
 	}
 	for {
 		select {
 		case <-cnc.IsClose:
 			return
 		case command := <-cnc.commands:
-			cnc.heandles.ParseCommand(&cnc.dto, command)
+			cnc.handles.ParseCommand(&cnc.dto, command)
 		}
 	}
 }
 
-func (cnc *CNCCore) StartWatchcDog() {
-	if cnc.heandles.StartWatchcDog != nil {
-		cnc.watchDog = cnc.heandles.StartWatchcDog()
+func (cnc *CNCCore) StartWatchDog() {
+	if cnc.handles.StartWatchDog != nil {
+		cnc.watchDog = cnc.handles.StartWatchDog()
 	}
 }
 
 func (cnc *CNCCore) InitDevice() (err error) {
-
 	defer func() {
 		if err != nil {
 			cnc.CloseConnection(err.Error())
@@ -151,21 +142,19 @@ func (cnc *CNCCore) InitDevice() (err error) {
 	defer cancel()
 	buf := cnc.Connection.ReadWithContext(ctx)
 
-	heandles, ok := threedprinters.InitDeviceByCommand(buf)
-
+	handles, ok := threedprinters.InitDeviceByCommand(buf)
 	if len(buf) == 0 {
 		cnc.SendMessage([]byte(gcode.Identification))
 		cnc.Connection.Read(buf)
-		heandles, ok = threedprinters.InitDeviceByCommand(buf)
-
+		handles, ok = threedprinters.InitDeviceByCommand(buf)
 	}
 
 	if !ok {
-		return errors.New("the device is not init!")
+		return errors.New("device initialization failed")
 	}
-	cnc.heandles = heandles
+	cnc.handles = handles
 
-	cnc.heandles.SetHandShake(CNCService.CoreHeandles{
+	cnc.handles.SetHandShake(CNCService.CoreHandles{
 		DeviceACK: func() {
 			if cnc.Transmitter == nil {
 				cnc.WriteLog(CNCService.LogLevelError, CNCService.ErrNilWriter.Error())
@@ -175,9 +164,9 @@ func (cnc *CNCCore) InitDevice() (err error) {
 		},
 		ModifyChange: cnc.ModifyChange,
 		WriteLog:     cnc.WriteLog,
-		InitTransitter: func(settings CNCService.TransmitterSettings) {
+		InitTransmitter: func(settings CNCService.TransmitterSettings) {
 			if cnc.Transmitter != nil {
-				cnc.Transmitter.DeleteTransmittor()
+				cnc.Transmitter.DeleteTransmitter()
 			}
 			cnc.Transmitter = CNCService.NewTransmitter(cnc.Connection, settings)
 		},
@@ -185,27 +174,27 @@ func (cnc *CNCCore) InitDevice() (err error) {
 		Close:       cnc.CloseConnection,
 	})
 
-	go cnc.StartWatchcDog()
+	go cnc.StartWatchDog()
 	go cnc.readConnectionAsync()
-	go cnc.readResponces()
+	go cnc.readResponses()
 	go cnc.prepareCommands()
-	go cnc.CheckConnection_Async()
-	err = cnc.heandles.Init()
+	go cnc.checkConnectionAsync()
+
+	err = cnc.handles.Init()
 	if err != nil {
 		return err
 	}
 
 	cnc.dto.Flags.Connected = true
-	return err
+	return nil
 }
 
-func (cnc *CNCCore) WriteLog(logLevel, Log string) {
-	if Log == "" {
+func (cnc *CNCCore) WriteLog(logLevel, msg string) {
+	if msg == "" {
 		return
 	}
 	dto := cnc.GetDTO()
-	Log = dto.CNCName + ":" + Log
-	cnc.Logs <- CNCService.Log{Level: logLevel, Message: Log}
+	cnc.Logs <- CNCService.Log{Level: logLevel, Message: dto.CNCName + ":" + msg}
 	cnc.ModifyChange()
 }
 
@@ -213,54 +202,44 @@ func (cnc *CNCCore) readConnectionAsync() {
 	reader := bufio.NewReader(cnc.Connection)
 
 	for {
-		Byte, ex := reader.ReadByte()
-		if ex != nil {
-			cnc.WriteLog(CNCService.LogLevelError, ex.Error())
-			cnc.CloseConnection(ex.Error())
+		b, err := reader.ReadByte()
+		if err != nil {
+			cnc.WriteLog(CNCService.LogLevelError, err.Error())
+			cnc.CloseConnection(err.Error())
 			return
 		}
 		cnc.watchDog.Alive()
 		select {
-		case cnc.ReceiveBuffer <- Byte:
-
+		case cnc.ReceiveBuffer <- b:
 		case <-cnc.IsClose:
 			return
 		default:
 			log.Println("ReceiveBuffer overflow!")
 			time.Sleep(time.Second)
 		}
-		// fmt.Printf("len(cnc.ReceiveBuffer): %v\n", len(cnc.ReceiveBuffer))
 	}
 }
 
-func (cnc *CNCCore) CheckConnection_Async() {
-	if cnc.heandles.CheckConnection == nil {
+func (cnc *CNCCore) checkConnectionAsync() {
+	if cnc.handles.CheckConnection == nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	go cnc.heandles.CheckConnection(ctx)
+	go cnc.handles.CheckConnection(ctx)
 	<-cnc.IsClose
 	cancel()
 }
 
 func (cnc *CNCCore) CreateLogFile() {
-	var err error
-	cnc.LogFile, err = os.OpenFile(cnc.dto.CNCName+".log",
+	file, err := os.OpenFile(
+		cnc.dto.CNCName+".log",
 		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
-		0666)
+		0666,
+	)
 	if err != nil {
-		// panic(err)
+		return
 	}
-}
-
-func (cnc *CNCCore) LoadFileForWork(file []byte) error {
-	// clear(cnc.WorkFile)
-	// DataFile := string(file)
-	// if cnc.Connection == nil {
-	// 	return errors.New("device is not connected")
-	// }
-	// cnc.WorkFile = strings.Split(DataFile, "\n")
-	return nil
+	cnc.LogFile = file
 }
 
 func (cnc *CNCCore) GetDTO() CNCService.CNC_DTO {
@@ -271,135 +250,67 @@ func (cnc *CNCCore) SetDTO(dto CNCService.CNC_DTO) {
 	cnc.dto = dto
 }
 
-func (cnc *CNCCore) prepareCommands() error {
-
-	if cnc.heandles.PrepareCommands == nil {
-		cnc.CloseConnection(fmt.Sprintf(`the device "%s" dont have a function "prepareCommands"`, cnc.dto.CNCName))
+func (cnc *CNCCore) prepareCommands() {
+	if cnc.handles.PrepareCommands == nil {
+		cnc.CloseConnection(fmt.Sprintf(`device "%s" has no "PrepareCommands" handler`, cnc.dto.CNCName))
+		return
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go cnc.heandles.PrepareCommands(ctx, cnc.commands, cnc.ReceiveBuffer)
-
+	go cnc.handles.PrepareCommands(ctx, cnc.commands, cnc.ReceiveBuffer)
 	<-cnc.IsClose
 	cancel()
-
-	return nil
 }
 
 func (cnc *CNCCore) SendGCode(command []byte) error {
-	if cnc.heandles.SendGCode == nil {
+	if cnc.handles.SendGCode == nil {
 		return cnc.SendMessage(command)
-	} else {
-		return cnc.heandles.SendGCode(command)
 	}
-
+	return cnc.handles.SendGCode(command)
 }
+
 func (cnc *CNCCore) SendMessage(message []byte) error {
 	if cnc.Transmitter == nil {
 		return CNCService.ErrNilWriter
 	}
-
-	if err := cnc.Transmitter.Send(message); err != nil {
-		return err
-	}
-	return nil
+	return cnc.Transmitter.Send(message)
 }
 
 func (cnc *CNCCore) Connect() error {
-	// New chans
 	select {
 	case <-cnc.IsClose:
 		cnc.IsClose = make(chan struct{}, 1)
 		cnc.IsTaskEnd = make(chan struct{})
-		cnc.IsChange = make(chan struct{})
+		cnc.IsChange = make(chan struct{}, 1)
 	default:
-
 	}
+
 	if cnc.Connection == nil {
-		connector, err := GetConnector(cnc.dto.TypeOfConnection)
+		connector, err := GetConnector(cnc.dto.ConnectionString)
 		if err != nil {
 			return err
 		}
 		cnc.Connection = connector
 	}
 
-	err := cnc.Connection.Connect()
-
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func Connect(connectionData string) (*CNCCore, error) {
-	Core := NewCNCCore()
-
-	connectionData = strings.TrimSpace(connectionData)
-
-	if connectionData == "" {
-		return nil, errors.New("empty connection string")
-	}
-
-	// Определяем Serial-подключение
-	if isSerialPort(connectionData) {
-		parts := strings.Split(connectionData, ":")
-
-		port := parts[0]
-		baudRate := 9600
-
-		if len(parts) == 2 {
-			var err error
-			baudRate, err = strconv.Atoi(parts[1])
-			if err != nil {
-				return nil, fmt.Errorf("invalid baud rate: %w", err)
-			}
-		} else if len(parts) > 2 {
-			return nil, errors.New("invalid serial connection string")
-		}
-
-		if baudRate <= 0 {
-			return nil, errors.New("baud rate must be positive")
-		}
-
-		Core.Connection = Connectors.NewSerialConnector(port, baudRate)
-
-	} else {
-		// IP / TCP connection
-		host := connectionData
-		port := "8080"
-
-		if strings.Contains(connectionData, ":") {
-			host, port, _ = strings.Cut(connectionData, ":")
-			if host == "" || port == "" {
-				return nil, errors.New("invalid IP connection string")
-			}
-		}
-
-		Core.Connection = Connectors.NewIpConnector(host, port)
-	}
-
-	Core.dto.TypeOfConnection = connectionData
-
-	if err := Core.Connection.Connect(); err != nil {
-		log.Println("Connection error:", err)
-		return nil, err
-	}
-
-	return Core, nil
+	return cnc.Connection.Connect()
 }
 
 func isSerialPort(connection string) bool {
-	connection = strings.ToUpper(connection)
-
-	return strings.HasPrefix(connection, "COM") ||
-		strings.HasPrefix(connection, "/DEV/TTY") ||
-		strings.HasPrefix(connection, "/DEV/SERIAL/")
+	upper := strings.ToUpper(connection)
+	return strings.HasPrefix(upper, "COM") ||
+		strings.HasPrefix(upper, "/DEV/TTY") ||
+		strings.HasPrefix(upper, "/DEV/SERIAL/")
 }
 
-func GetConnector(connectionData string) (Connectors.CNCConnector, error) {
-	if isSerialPort(connectionData) {
-		parts := strings.Split(connectionData, ":")
+func GetConnector(connectionString string) (Connectors.CNCConnector, error) {
+	connectionString = strings.TrimSpace(connectionString)
+	if connectionString == "" {
+		return nil, errors.New("empty connection string")
+	}
 
+	if isSerialPort(connectionString) {
+		parts := strings.Split(connectionString, ":")
 		port := parts[0]
 		baudRate := 9600
 
@@ -418,26 +329,23 @@ func GetConnector(connectionData string) (Connectors.CNCConnector, error) {
 		}
 
 		return Connectors.NewSerialConnector(port, baudRate), nil
-
-	} else {
-		// IP / TCP connection
-		host := connectionData
-		port := "8080"
-
-		if strings.Contains(connectionData, ":") {
-			host, port, _ = strings.Cut(connectionData, ":")
-			if host == "" || port == "" {
-				return nil, errors.New("invalid IP connection string")
-			}
-		}
-
-		return Connectors.NewIpConnector(host, port), nil
 	}
 
-}
+	lower := strings.ToLower(connectionString)
+	if strings.HasPrefix(lower, "ws://") || strings.HasPrefix(lower, "wss://") {
+		return Connectors.NewIpConnector(connectionString, ""), nil
+	}
 
-func (cnc *CNCCore) UploadFile(filename string, base64file []byte) {
+	host := connectionString
+	port := "8080"
+	if strings.Contains(connectionString, ":") {
+		host, port, _ = strings.Cut(connectionString, ":")
+		if host == "" || port == "" {
+			return nil, errors.New("invalid IP connection string")
+		}
+	}
 
+	return Connectors.NewIpConnector(host, port), nil
 }
 
 func (cnc *CNCCore) StopTask() {
@@ -445,32 +353,29 @@ func (cnc *CNCCore) StopTask() {
 		cnc.currentTask.Stop()
 	}
 }
+
 func (cnc *CNCCore) ResumeTask() {
 	if cnc.currentTask != nil {
 		cnc.currentTask.Resume()
 	}
 }
+
 func (cnc *CNCCore) PauseTask() {
 	if cnc.currentTask != nil {
 		cnc.currentTask.Pause()
 	}
 }
-func (cnc *CNCCore) CloseConnection(cause string) {
 
+func (cnc *CNCCore) CloseConnection(cause string) {
 	cnc.once.Do(func() {
 		cnc.mutex.Lock()
 		defer cnc.mutex.Unlock()
-		// select {
-		// case <-cnc.IsClose:
-		// 	return
-		// default:
 
-		// }
 		cnc.WriteLog(CNCService.LogLevelError, "The device was close!")
 		log.Printf("Connection closed. Cause: %v\n", cause)
-		// cnc.Connection.Close()
+
 		if cnc.Transmitter != nil {
-			cnc.Transmitter.DeleteTransmittor()
+			cnc.Transmitter.DeleteTransmitter()
 		}
 		if cnc.Connection != nil {
 			cnc.Connection.Close()
@@ -500,25 +405,10 @@ func (cnc *CNCCore) ModifyChange() {
 	}
 }
 
-// func (cnc *CNCCore) sendFilePage(Command string) {
-// 	var DataLen, Offset int
-// 	_, err := fmt.Sscanf(Command, CNCService.GetNewFileData, &DataLen, &Offset)
-// 	if err != nil {
-// 		fileData := cnc.FileTransmitter2.GetNewPage(DataLen, Offset)
-// 		resultStr := fmt.Sprintf(CNCService.FileDataRecieve, DataLen, Offset, string(fileData))
-// 		go cnc.SendMessage([]byte(resultStr))
-// 	}
-// }
-
 func (cnc *CNCCore) GetJson() ([]byte, error) {
 	dto := cnc.GetDTO()
-
-	// if cnc.heandles.GetJsonData == nil {
-	// 	return nil, errors.New("no have a jsonConverterFunction")
-	// }
-
-	if cnc.heandles.GetJsonData != nil {
-		dto.Extras = cnc.heandles.GetJsonData()
+	if cnc.handles.GetJsonData != nil {
+		dto.Extras = cnc.handles.GetJsonData()
 	}
 	return json.Marshal(dto)
 }

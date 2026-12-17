@@ -5,115 +5,110 @@ import (
 	"sync"
 )
 
+type TaskState struct {
+	Paused   bool
+	Stopped  bool
+	Progress float32
+}
+
 type Task struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
-	stoped   bool
+	stopped  bool
 	finished bool
 	endOnce  sync.Once
 	pause    *Pause
 	Progress float32
 	File     []byte
-	charges  chan struct {
-		Paused   bool
-		Stoped   bool
-		Progress float32
-	}
+	changes  chan TaskState
 }
 
 func NewTask(file []byte) *Task {
 	ctx, cancel := context.WithCancel(context.Background())
-	t := Task{ctx: ctx, cancel: cancel, File: file, pause: NewPause(), charges: make(chan struct {
-		Paused   bool
-		Stoped   bool
-		Progress float32
-	}, 1)}
-	return &t
+	return &Task{
+		ctx:     ctx,
+		cancel:  cancel,
+		File:    file,
+		pause:   NewPause(),
+		changes: make(chan TaskState, 1),
+	}
 }
 
-func (T *Task) Context() context.Context {
-	return T.ctx
+func (t *Task) Context() context.Context {
+	return t.ctx
 }
 
-func (T *Task) Finish() {
-	T.endOnce.Do(func() {
-		T.finished = true
-		T.cancel()
-		close(T.charges)
+func (t *Task) Finish() {
+	t.endOnce.Do(func() {
+		t.finished = true
+		t.cancel()
+		close(t.changes)
 	})
 }
 
-func (T *Task) IsFinished() bool {
-	return T.finished || T.IsCancel()
+func (t *Task) IsFinished() bool {
+	return t.finished || t.IsCancel()
 }
 
-func (T *Task) ChargeProgress(progress float32) {
-	T.Progress = progress
+func (t *Task) Pause() {
+	t.pause.Pause()
+	t.notifyChange()
 }
 
-func (T *Task) Pause() {
-	T.pause.Pause()
-	T.charge()
+func (t *Task) Resume() {
+	t.pause.Resume()
+	t.notifyChange()
 }
 
-func (T *Task) Resume() {
-	T.pause.Resume()
-	T.charge()
+func (t *Task) IsPaused() bool {
+	return t.pause.IsPaused()
 }
 
-func (T *Task) IsPaused() bool {
-	return T.pause.IsPaused()
-}
-
-func (T *Task) IsCancel() bool {
+func (t *Task) IsCancel() bool {
 	select {
-	case <-T.ctx.Done():
+	case <-t.ctx.Done():
 		return true
 	default:
 		return false
 	}
 }
 
-func (T *Task) Stop() {
-	T.Resume()
-	T.cancel()
-	T.stoped = true
-	T.charge()
+func (t *Task) Stop() {
+	t.Resume()
+	t.cancel()
+	t.stopped = true
+	t.notifyChange()
 }
 
-func (T *Task) Wait() {
-	T.pause.Wait()
+func (t *Task) Wait() {
+	t.pause.Wait()
 }
 
-func (T *Task) GetCharge() (struct {
-	Paused   bool
-	Stoped   bool
-	Progress float32
-}, bool) {
-	charge, ok := <-T.charges
-	return charge, ok
+func (t *Task) GetChange() (TaskState, bool) {
+	change, ok := <-t.changes
+	return change, ok
 }
 
-func (T *Task) charge() {
-	if T.finished {
+func (t *Task) notifyChange() {
+	if t.finished {
 		return
 	}
 	select {
-	case T.charges <- struct {
-		Paused   bool
-		Stoped   bool
-		Progress float32
-	}{Paused: T.pause.paused, Progress: T.Progress, Stoped: T.stoped}:
+	case t.changes <- TaskState{
+		Paused:   t.pause.IsPaused(),
+		Progress: t.Progress,
+		Stopped:  t.stopped,
+	}:
 	default:
 	}
 }
 
-func (T *Task) SetProgress(progress float32) {
+func (t *Task) SetProgress(progress float32) {
 	if progress > 100.0 {
 		return
 	}
-	T.Progress = progress
-	T.charge()
+	t.Progress = progress
+	t.notifyChange()
 }
 
 type Pause struct {

@@ -1,5 +1,7 @@
 import wsClient from './wsClient.js'
+import { inferConnectionMethod } from './normalizers.js'
 
+export { inferConnectionMethod }
 export const CONNECTION_TYPES = ['COM', 'IP', 'WIFI']
 
 export const MACHINE_TYPES = [
@@ -194,18 +196,6 @@ function fileToBase64(file) {
   })
 }
 
-export function inferConnectionMethod(connectionStr) {
-  const value = String(connectionStr || '').trim().toUpperCase()
-  if (
-    value.startsWith('COM') ||
-    value.startsWith('/DEV/TTY') ||
-    value.startsWith('/DEV/SERIAL/')
-  ) {
-    return 'COM'
-  }
-  return 'IP'
-}
-
 export function validateConnectionInput(type, rawData) {
   const data = String(rawData || '').trim()
   if (!CONNECTION_TYPES.includes(type)) {
@@ -261,16 +251,16 @@ function toNonNegativeInt(value) {
 
 /**
  * Build a payload aligned with Go CNCService.CNC_DTO JSON tags.
- * Core fields for CNCManager.AddDevice(Name, connectionStr):
+ * Core fields for CNCManager.AddDevice(name, connectionStr):
  *   - CNCName
- *   - typeOfConnection (connection string, e.g. "COM3:115200" or "192.168.0.24:8080")
+ *   - connectionString (e.g. "COM3:115200" or "192.168.0.24:8080")
  */
 export function buildDeviceSettingsPayload(settings) {
   const hasLight = Boolean(settings?.light?.hasLight)
   return {
     CNCName: String(settings?.name || '').trim(),
     CncType: String(settings?.type || '').trim(),
-    typeOfConnection: String(settings?.connectionData || '').trim(),
+    connectionString: String(settings?.connectionData || '').trim(),
     connectionMethod: settings?.connectionMethod || inferConnectionMethod(settings?.connectionData),
     firmware: String(settings?.firmware || '').trim(),
     fileStorage: Boolean(settings?.fileStorage),
@@ -292,7 +282,7 @@ export function buildDeviceSettingsPayload(settings) {
  */
 export async function addDevice(settings) {
   const payload = buildDeviceSettingsPayload(settings)
-  if (!payload.CNCName || !payload.typeOfConnection) {
+  if (!payload.CNCName || !payload.connectionString) {
     throw new Error('Device name and connection parameters are required')
   }
   return wsClient.request('addDevice', payload)
@@ -304,7 +294,7 @@ export async function addDevice(settings) {
 export async function updateDevice(uniqueKey, settings) {
   if (!uniqueKey) throw new Error('UniqueKey is required')
   const payload = buildDeviceSettingsPayload(settings)
-  if (!payload.CNCName || !payload.typeOfConnection) {
+  if (!payload.CNCName || !payload.connectionString) {
     throw new Error('Device name and connection parameters are required')
   }
   return wsClient.request('updateDevice', {
@@ -322,7 +312,7 @@ export async function deleteDevice(uniqueKey) {
 }
 
 /**
- * WS: "connect" -> CNCManager.Connect_new(key string)
+ * WS: "connect" -> CNCManager.Connect(key string)
  * Connects an already configured device using its uniqueKey.
  */
 export async function connectMachine(uniqueKey) {
@@ -331,11 +321,11 @@ export async function connectMachine(uniqueKey) {
 }
 
 /**
- * WS: "disconnect" -> cncmanager.UniqueKey { UniqueKey }
+ * WS: "disconnect" -> { uniqueKey }
  */
 export async function disconnectMachine(uniqueKey) {
   if (!uniqueKey) throw new Error('UniqueKey is required')
-  return wsClient.request('disconnect', { UniqueKey: uniqueKey })
+  return wsClient.request('disconnect', { uniqueKey })
 }
 
 /**

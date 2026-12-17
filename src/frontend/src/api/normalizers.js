@@ -94,7 +94,7 @@ function inferFirmwareFromFlags(flags) {
   return ''
 }
 
-function inferConnectionMethodFromString(connectionStr) {
+export function inferConnectionMethod(connectionStr) {
   const upper = String(connectionStr || '').trim().toUpperCase()
   if (
     upper.startsWith('COM') ||
@@ -123,13 +123,12 @@ export function normalizeMachine(rawInput) {
   const imm = dto.immutable || dto.Immutable || {}
   const lightObj = dto.light || dto.Light || {}
 
-  const rawProgress =
-    dto.progress ?? dto.Progress ?? dto.taskProgres ?? dto.TaskProgres ?? 0
+  const rawProgress = dto.progress ?? dto.Progress ?? 0
   const progress = Math.min(100, Math.max(0, toNumber(rawProgress, 0)))
 
   const isConnected = Boolean(flags.Connected ?? flags.connected ?? dto.isWorking)
   const isStopped = Boolean(
-    flags.IsStopedTask ?? flags.IsStoppedTask ?? flags.isStoppedTask ?? flags.isStopedTask
+    flags.IsStoppedTask ?? flags.isStoppedTask ?? flags.IsStopedTask
   )
   const explicitExecuting = Boolean(
     flags.IsExecutingTask ||
@@ -145,16 +144,18 @@ export function normalizeMachine(rawInput) {
   )
 
   const connection = String(
-    dto.typeOfConnection ||
+    dto.connectionString ||
+      dto.ConnectionString ||
+      dto.typeOfConnection ||
       dto.TypeOfConnection ||
       dto.connectionData ||
       dto.ConnectionData ||
       ''
   ).trim()
 
-  const connectionMethod = String(
-    dto.connectionMethod || dto.ConnectionMethod || ''
-  ).trim() || inferConnectionMethodFromString(connection)
+  const connectionMethod =
+    String(dto.connectionMethod || dto.ConnectionMethod || '').trim() ||
+    inferConnectionMethod(connection)
 
   const firmware =
     String(dto.firmware || dto.Firmware || dto.Device_Chip_Name || '').trim() ||

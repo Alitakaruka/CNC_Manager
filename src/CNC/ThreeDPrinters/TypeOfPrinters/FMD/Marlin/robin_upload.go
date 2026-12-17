@@ -23,7 +23,7 @@ const (
 
 var errRobinHTTPConnect = errors.New("failed to connect to MKS Robin HTTP port 80")
 
-// extractHTTPHost returns the IP/hostname from CNC_DTO.TypeOfConnection if it is
+// extractHTTPHost returns the IP/hostname from CNC_DTO.ConnectionString if it is
 // a TCP/IP connection (not Serial and not WebSocket), otherwise "".
 func extractHTTPHost(connStr string) string {
 	s := strings.TrimSpace(connStr)

@@ -11,13 +11,12 @@ type CNC_DTO struct {
 	CncType          string  `json:"CncType"`
 	UniqueKey        string  `json:"uniqueKey"`
 	ExecutingTask    bool    `json:"executingTask"`
-	TypeOfConnection string  `json:"typeOfConnection"`
+	ConnectionString string  `json:"connectionString"`
 	Progress         float32 `json:"progress"`
 	TimeRemaining    int     `json:"timeRemaining"`
 	FileStorage      bool    `json:"fileStorage"`
 	StorageFilesFMT  string  `json:"storageFilesFMT"`
 	Firmware         string  `json:"firmware"`
-	TaskProgres      float32 `json:"taskProgres"`
 
 	Position struct {
 		X float32 `json:"X"`
@@ -38,32 +37,31 @@ type CNC_DTO struct {
 		IsExecutingTask bool `json:"IsExecutingTask"`
 		Connected       bool `json:"Connected"`
 		Pause           bool `json:"Pause"`
-		IsStopedTask    bool `json:"IsStopedTask"`
-		IsAlipri        bool `json:"IsAliPri"`
+		IsStoppedTask   bool `json:"IsStoppedTask"`
+		IsAliPri        bool `json:"IsAliPri"`
 		IsKlipper       bool `json:"IsKlipper"`
 		IsMarlin        bool `json:"IsMarlin"`
 	} `json:"Flags"`
 }
 
-type Heandles struct {
+type Handles struct {
 	Init            func() error
 	GetJsonData     func() any
 	ParseCommand    func(dto *CNC_DTO, cmd string)
-	PrepareCommands func(ctx context.Context, Rx chan string, Tx chan byte)
+	PrepareCommands func(ctx context.Context, rx chan string, tx chan byte)
 	ExecuteTask     func(*Task)
-	SetHandShake    func(CoreHeandles)
+	SetHandShake    func(CoreHandles)
 	SyncBuffers     func()
 	CheckConnection func(ctx context.Context)
-	StartWatchcDog  func() *WatchDog
-	GetEndOfData    func()
+	StartWatchDog   func() *WatchDog
 	SendGCode       func(command []byte) error
 }
 
-type CoreHeandles struct {
-	DeviceACK      func()
-	ModifyChange   func()
-	WriteLog       func(level, msg string)
-	InitTransitter func(settings TransmitterSettings)
-	SendMessage    func(message []byte) error
-	Close          func(couse string)
+type CoreHandles struct {
+	DeviceACK       func()
+	ModifyChange    func()
+	WriteLog        func(level, msg string)
+	InitTransmitter func(settings TransmitterSettings)
+	SendMessage     func(message []byte) error
+	Close           func(cause string)
 }
