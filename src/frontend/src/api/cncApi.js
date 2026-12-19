@@ -409,3 +409,69 @@ export function buildHomeGcode(axes = '') {
   const clean = String(axes || '').trim().toUpperCase()
   return clean ? `G28 ${clean}` : 'G28'
 }
+
+/**
+ * Helper to detect when a future backend WS command is not wired up yet
+ * (Go Server.ExecuteWSMessage returns wsError(reqId, "Undefined command")).
+ */
+export function isBackendCommandUnsupported(err) {
+  const msg = String(err?.message || err || '').toLowerCase()
+  return (
+    msg.includes('undefined command') ||
+    msg.includes('unknown command') ||
+    msg.includes('not implemented')
+  )
+}
+
+/**
+ * WS: "getDeviceFiles" -> { uniqueKey }
+ * Expected response data: string[] (Repository.GetDeviceFileList) or { files: [...] }
+ */
+export async function getDeviceFiles(uniqueKey) {
+  if (!uniqueKey) throw new Error('UniqueKey is required')
+  return wsClient.request('getDeviceFiles', { uniqueKey })
+}
+
+/**
+ * WS: "executeStoredFile" -> { uniqueKey, fileName }
+ * Re-prints a previously uploaded file stored in Data/Files/<uniqueKey>/<fileName>.
+ */
+export async function executeStoredFile(uniqueKey, fileName) {
+  if (!uniqueKey || !fileName) {
+    throw new Error('Machine key and file name are required')
+  }
+  return wsClient.request(
+    'executeStoredFile',
+    { uniqueKey, fileName },
+    { timeoutMs: 30000 }
+  )
+}
+
+/**
+ * WS: "deleteDeviceFile" -> { uniqueKey, fileName }
+ * Deletes a stored file via Repository.DeleteFile(uniqueKey, filename).
+ */
+export async function deleteDeviceFile(uniqueKey, fileName) {
+  if (!uniqueKey || !fileName) {
+    throw new Error('Machine key and file name are required')
+  }
+  return wsClient.request('deleteDeviceFile', { uniqueKey, fileName })
+}
+
+/**
+ * WS: "getReport" -> { uniqueKey }
+ * Expected response data: Repository.cncReport
+ * { TotalJobTime, TotalWorkTime, JobHistory: [{ StartTime, EndTime, FileName, Time, Status }], TotalFilesExecuted }
+ */
+export async function getDeviceReport(uniqueKey) {
+  if (!uniqueKey) throw new Error('UniqueKey is required')
+  return wsClient.request('getReport', { uniqueKey })
+}
+
+/**
+ * WS: "getReports" -> {}
+ * Expected response data: Record<uniqueKey, cncReport> or Array<cncReport & { uniqueKey }>
+ */
+export async function getAllReports() {
+  return wsClient.request('getReports', {})
+}

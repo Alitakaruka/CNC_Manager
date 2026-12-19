@@ -37,6 +37,9 @@ type Transmitter struct {
 }
 
 func NewTransmitter(writer io.WriteCloser, settings TransmitterSettings) *Transmitter {
+	if settings.FreeSpace < 0 {
+		settings.FreeSpace = 0
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t := &Transmitter{
 		ctx:           ctx,
@@ -53,52 +56,121 @@ func NewTransmitter(writer io.WriteCloser, settings TransmitterSettings) *Transm
 }
 
 func (t *Transmitter) DeleteTransmitter() {
+	if t == nil {
+		return
+	}
 	t.once.Do(func() {
 		t.close()
-		close(t.queueCommands)
-		close(t.tokens)
-		close(t.writeCommands)
 	})
 }
 
 func (t *Transmitter) run() {
-	for cmd := range t.queueCommands {
-		t.write(cmd)
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
+		default:
+		}
+
+		select {
+		case <-t.ctx.Done():
+			return
+		case cmd := <-t.queueCommands:
+			t.write(cmd)
+		}
 	}
 }
 
 func (t *Transmitter) write(request transmitRequest) {
+	if t.writer == nil {
+		request.req <- ErrNilWriter
+		return
+	}
+
 	size := t.getSize(request.cmd)
-	t.waitTokens(size)
+	if !t.waitTokens(size) {
+		request.req <- ErrTransmitterClosed
+		return
+	}
+
+	select {
+	case <-t.ctx.Done():
+		request.req <- ErrTransmitterClosed
+		return
+	default:
+	}
+
 	_, err := t.writer.Write(request.cmd)
 	if err != nil {
 		t.freeTokens(size)
 	} else {
-		t.writeCommands <- size
+		select {
+		case t.writeCommands <- size:
+		case <-t.ctx.Done():
+		}
 	}
 	request.req <- err
 }
 
 func (t *Transmitter) Send(msg []byte) error {
+	if t == nil {
+		return ErrTransmitterClosed
+	}
 	if len(msg) == 0 {
 		return nil
+	}
+	if t.writer == nil {
+		return ErrNilWriter
 	}
 	if len(msg) > t.settings.LimitPerCommand {
 		return ErrCommandTooLarge
 	}
 
-	ch := make(chan error)
-	t.queueCommands <- transmitRequest{
+	select {
+	case <-t.ctx.Done():
+		return ErrTransmitterClosed
+	default:
+	}
+
+	ch := make(chan error, 1)
+	req := transmitRequest{
 		cmd: msg,
 		req: ch,
 	}
-	return <-ch
+
+	select {
+	case <-t.ctx.Done():
+		return ErrTransmitterClosed
+	case t.queueCommands <- req:
+	}
+
+	select {
+	case err := <-ch:
+		return err
+	case <-t.ctx.Done():
+		select {
+		case err := <-ch:
+			return err
+		default:
+			return ErrTransmitterClosed
+		}
+	}
 }
 
-func (t *Transmitter) waitTokens(count int) {
+func (t *Transmitter) waitTokens(count int) bool {
 	for i := 0; i < count; i++ {
-		<-t.tokens
+		select {
+		case <-t.ctx.Done():
+			return false
+		default:
+		}
+		select {
+		case <-t.ctx.Done():
+			return false
+		case <-t.tokens:
+		}
 	}
+	return true
 }
 
 func (t *Transmitter) freeTokens(count int) {
@@ -106,9 +178,6 @@ func (t *Transmitter) freeTokens(count int) {
 		select {
 		case <-t.ctx.Done():
 			return
-		default:
-		}
-		select {
 		case t.tokens <- struct{}{}:
 		default:
 			log.Println("null ACK!")
@@ -117,7 +186,17 @@ func (t *Transmitter) freeTokens(count int) {
 }
 
 func (t *Transmitter) ACK() {
+	if t == nil {
+		return
+	}
 	select {
+	case <-t.ctx.Done():
+		return
+	default:
+	}
+	select {
+	case <-t.ctx.Done():
+		return
 	case tokens := <-t.writeCommands:
 		t.freeTokens(tokens)
 	default:

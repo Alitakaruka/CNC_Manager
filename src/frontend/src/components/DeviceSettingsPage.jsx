@@ -23,7 +23,7 @@ import {
   disconnectMachine,
 } from '../api/cncApi'
 import { getMachineStatus } from '../api/normalizers'
-import MachineIcon from './MachineIcon'
+import { MachineIconBadge } from './MachineIcon'
 
 const STATUS_STYLES = {
   online:
@@ -242,9 +242,7 @@ export default function DeviceSettingsPage({ onAddDevice, onEditDevice }) {
                     {/* Name & Type */}
                     <td className="px-5 py-3">
                       <div className="flex items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                          <MachineIcon type={machine.type} className="h-4 w-4" />
-                        </div>
+                        <MachineIconBadge machine={machine} />
                         <div className="min-w-0">
                           <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                             {machine.name || t('common.unnamed')}

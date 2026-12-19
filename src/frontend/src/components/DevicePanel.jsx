@@ -1,12 +1,15 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BarChart3,
   Copy,
   Fan,
   Flame,
+  FolderOpen,
+  Gamepad2,
   Home,
   Loader2,
   Pause,
@@ -24,7 +27,9 @@ import {
   X,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
-import MachineIcon from './MachineIcon'
+import { MachineIconBadge } from './MachineIcon'
+import DeviceFilesPanel from './DeviceFilesPanel'
+import DeviceReportPanel from './DeviceReportPanel'
 import useCnc from '../context/useCnc'
 import useLocalization from '../context/useLocalization'
 import {
@@ -41,6 +46,7 @@ import {
 } from '../api/cncApi'
 import {
   formatDuration,
+  formatFileSize,
   formatProgress,
   getAcceptedTaskExtensions,
   getMachineStatus,
@@ -67,17 +73,22 @@ const DOT_STYLES = {
   offline: 'bg-slate-400',
 }
 
-function formatFileSize(bytes) {
-  if (!bytes) return '0 B'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-export default function DevicePanel({ machine, onClose, onEditDevice }) {
-  const { wsConnected, syncMachines, markMachineOffline } = useCnc()
+export default function DevicePanel({
+  machine,
+  onClose,
+  onEditDevice,
+  onOpenReport,
+}) {
+  const {
+    wsConnected,
+    syncMachines,
+    markMachineOffline,
+    deviceFilesByKey,
+    fetchDeviceFiles,
+  } = useCnc()
   const { t } = useLocalization()
 
+  const [panelTab, setPanelTab] = useState('controls')
   const fileInputRef = useRef(null)
   const [selectedFile, setSelectedFile] = useState(null)
   const [isUploading, setIsUploading] = useState(false)
@@ -89,6 +100,14 @@ export default function DevicePanel({ machine, onClose, onEditDevice }) {
   const [history, setHistory] = useState([])
   const [historyIdx, setHistoryIdx] = useState(-1)
   const [isSending, setIsSending] = useState(false)
+
+  const uniqueKey = machine?.uniqueKey || ''
+  const storedFilesCount = (deviceFilesByKey[uniqueKey] || []).length
+
+  useEffect(() => {
+    if (!uniqueKey) return
+    fetchDeviceFiles(uniqueKey)
+  }, [uniqueKey, fetchDeviceFiles])
 
   if (!machine) return null
 
@@ -168,6 +187,7 @@ export default function DevicePanel({ machine, onClose, onEditDevice }) {
     try {
       await executeTask(machine.uniqueKey, selectedFile)
       syncMachines()
+      fetchDeviceFiles(machine.uniqueKey)
       toast.success(t('device.job.started'))
       clearSelectedFile()
     } catch (err) {
@@ -254,9 +274,7 @@ export default function DevicePanel({ machine, onClose, onEditDevice }) {
       {/* Device Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary-50 text-primary-600 dark:bg-primary-950/60 dark:text-primary-400">
-            <MachineIcon type={machine.type} className="h-5 w-5" />
-          </div>
+          <MachineIconBadge machine={machine} size="lg" />
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="truncate text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -398,8 +416,58 @@ export default function DevicePanel({ machine, onClose, onEditDevice }) {
         </div>
       )}
 
-      {/* Control Deck Body */}
-      <div className="grid grid-cols-1 gap-5 p-5 xl:grid-cols-2">
+      {/* Inner Device Tabs */}
+      <div className="flex items-center gap-1 border-b border-slate-200 bg-slate-50/60 px-5 pt-2 dark:border-slate-800 dark:bg-slate-900/50">
+        {[
+          { id: 'controls', label: t('device.tabs.controls'), icon: Gamepad2 },
+          {
+            id: 'files',
+            label: t('device.tabs.files'),
+            icon: FolderOpen,
+            badge: storedFilesCount,
+          },
+          { id: 'report', label: t('device.tabs.report'), icon: BarChart3 },
+        ].map((tab) => {
+          const TabIcon = tab.icon
+          const active = panelTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setPanelTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+                active
+                  ? 'border-primary-600 text-primary-700 dark:border-primary-400 dark:text-primary-300'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <TabIcon className="h-3.5 w-3.5" />
+              <span>{tab.label}</span>
+              {tab.badge !== undefined && tab.badge > 0 && (
+                <span className="rounded-full bg-slate-200/80 px-1.5 py-0.2 font-mono text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Tab Body */}
+      {panelTab === 'files' ? (
+        <DeviceFilesPanel
+          machine={machine}
+          onGoToControls={() => setPanelTab('controls')}
+          onReprintStarted={() => setPanelTab('controls')}
+        />
+      ) : panelTab === 'report' ? (
+        <DeviceReportPanel
+          machine={machine}
+          onOpenFullReport={onOpenReport}
+          onReprintStarted={() => setPanelTab('controls')}
+        />
+      ) : (
+        <div className="grid grid-cols-1 gap-5 p-5 xl:grid-cols-2">
         {/* Left: Telemetry + Job */}
         <div className="space-y-5">
           {/* Coordinates & Dimensions */}
@@ -492,22 +560,36 @@ export default function DevicePanel({ machine, onClose, onEditDevice }) {
 
           {/* Job Execution */}
           <div className="subpanel space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="section-label">{t('device.job.title')}</h4>
-              {showJobProgress && (
-                <span
-                  className={`font-mono text-xs font-semibold ${
-                    machine.isPaused
-                      ? 'text-sky-600 dark:text-sky-400'
-                      : 'text-amber-600 dark:text-amber-400'
-                  }`}
+              <div className="flex items-center gap-2">
+                {showJobProgress && (
+                  <span
+                    className={`font-mono text-xs font-semibold ${
+                      machine.isPaused
+                        ? 'text-sky-600 dark:text-sky-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {formatProgress(machine.progress)}
+                    {machine.timeRemaining > 0
+                      ? ` · ${t('device.job.remaining')} ${formatDuration(machine.timeRemaining)}`
+                      : ''}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPanelTab('files')}
+                  className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-medium text-primary-600 ring-1 ring-inset ring-slate-200 hover:bg-primary-50 hover:ring-primary-300 dark:bg-slate-900 dark:text-primary-400 dark:ring-slate-700 dark:hover:bg-primary-950/40 transition-colors"
                 >
-                  {formatProgress(machine.progress)}
-                  {machine.timeRemaining > 0
-                    ? ` · ${t('device.job.remaining')} ${formatDuration(machine.timeRemaining)}`
-                    : ''}
-                </span>
-              )}
+                  <FolderOpen className="h-3 w-3" />
+                  <span>
+                    {storedFilesCount > 0
+                      ? t('device.job.printedFilesCount', { count: storedFilesCount })
+                      : t('device.job.openFiles')}
+                  </span>
+                </button>
+              </div>
             </div>
 
             {showJobProgress && (
@@ -823,6 +905,7 @@ export default function DevicePanel({ machine, onClose, onEditDevice }) {
           </form>
         </div>
       </div>
+      )}
     </section>
   )
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import {
   Activity,
   Clock,
+  FileBarChart2,
   LayoutDashboard,
   Loader2,
   Moon,
@@ -49,6 +50,7 @@ export default function Header({ activeTab, onTabChange, onOpenAddDevice }) {
 
   const navItems = [
     { id: 'dashboard', label: t('nav.dashboard'), icon: LayoutDashboard },
+    { id: 'reports', label: t('nav.reports'), icon: FileBarChart2 },
     { id: 'settings', label: t('nav.settings'), icon: SlidersHorizontal },
   ]
 

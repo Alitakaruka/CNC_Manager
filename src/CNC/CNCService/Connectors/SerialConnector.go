@@ -2,6 +2,8 @@ package Connectors
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -20,6 +22,8 @@ func NewSerialConnector(portName string, baudRate int) *SerialConnector {
 }
 
 func (sc *SerialConnector) Connect() error {
+	fmt.Printf("sc.PortName: %v\n", sc.PortName)
+	fmt.Printf("sc.BaudRate: %v\n", sc.BaudRate)
 	mode := serial.Mode{
 		BaudRate: sc.BaudRate,
 		DataBits: 8,
@@ -47,21 +51,28 @@ func (sc *SerialConnector) Reconnect() error {
 	return sc.Connect()
 }
 
-func (sc *SerialConnector) ReadWithContext(ctx context.Context) []byte {
-	sc.serialPort.SetReadTimeout(100 * time.Millisecond)
-	result := make([]byte, 0, 1024)
-	buf := make([]byte, 128)
+func (sc *SerialConnector) ReadWithContext(ctx context.Context, onData func([]byte) bool) error {
+	if sc.serialPort == nil {
+		return errors.New("serial port is not connected")
+	}
 
+	if err := sc.serialPort.SetReadTimeout(50 * time.Millisecond); err != nil {
+		return err
+	}
+	defer sc.serialPort.SetReadTimeout(serial.NoTimeout)
+
+	buf := make([]byte, 1024)
 	for {
-		select {
-		case <-ctx.Done():
-			sc.serialPort.SetReadTimeout(serial.NoTimeout)
-			return result
-		default:
-			n, _ := sc.serialPort.Read(buf)
-			if n > 0 {
-				result = append(result, buf[:n]...)
-			}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		n, err := sc.serialPort.Read(buf)
+		if n > 0 && onData != nil && onData(buf[:n]) {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 	}
 }

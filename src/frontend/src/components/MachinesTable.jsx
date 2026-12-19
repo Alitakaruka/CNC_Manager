@@ -12,7 +12,7 @@ import {
   Unplug,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
-import MachineIcon from './MachineIcon'
+import { MachineIconBadge } from './MachineIcon'
 import useCnc from '../context/useCnc'
 import useLocalization from '../context/useLocalization'
 import { connectMachine, disconnectMachine } from '../api/cncApi'
@@ -217,15 +217,7 @@ export default function MachinesTable({ onOpenAddDevice, onEditDevice }) {
                   >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
-                        <div
-                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${
-                            isSelected
-                              ? 'border-primary-300 bg-primary-100 text-primary-700 dark:border-primary-700 dark:bg-primary-900/50 dark:text-primary-300'
-                              : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                          }`}
-                        >
-                          <MachineIcon type={machine.type} className="h-4 w-4" />
-                        </div>
+                        <MachineIconBadge machine={machine} selected={isSelected} />
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">

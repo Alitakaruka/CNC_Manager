@@ -16,6 +16,7 @@ import (
 type IPConnector struct {
 	trackCloser
 	conn    net.Conn
+	wsConn  *WSReadWriteCloser
 	Address string
 	Port    string
 }
@@ -121,6 +122,7 @@ func (c *IPConnector) Connect() error {
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		_ = tcpConn.SetNoDelay(true)
 	}
+	c.wsConn = nil
 	c.conn = conn
 	c.trackCloser.InitTracker(conn)
 	return nil
@@ -133,6 +135,8 @@ func (c *IPConnector) ConnectWS() error {
 	}
 
 	wsRwCloser := &WSReadWriteCloser{conn: conn}
+	c.conn = nil
+	c.wsConn = wsRwCloser
 	c.InitTracker(wsRwCloser)
 	return nil
 }
@@ -148,23 +152,59 @@ func (c *IPConnector) Reconnect() error {
 	return c.Connect()
 }
 
-func (c *IPConnector) ReadWithContext(ctx context.Context) []byte {
-	result := make([]byte, 0, 1024)
-	if c.conn == nil {
-		return result
+const initReadPollInterval = 50 * time.Millisecond
+
+func (c *IPConnector) ReadWithContext(ctx context.Context, onData func([]byte) bool) error {
+	if c.conn == nil && c.wsConn == nil {
+		return errors.New("connection is not established")
 	}
-	buf := make([]byte, 128)
-	for {
-		c.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-		select {
-		case <-ctx.Done():
-			c.conn.SetReadDeadline(time.Time{})
-			return result
-		default:
-			n, _ := c.conn.Read(buf)
-			if n > 0 {
-				result = append(result, buf[:n]...)
+
+	buf := make([]byte, 1024)
+
+	if c.conn == nil {
+		if deadline, ok := ctx.Deadline(); ok {
+			_ = c.wsConn.conn.SetReadDeadline(deadline)
+		}
+		defer c.wsConn.conn.SetReadDeadline(time.Time{})
+
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
+			n, err := c.wsConn.Read(buf)
+			if n > 0 && onData != nil && onData(buf[:n]) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+
+	defer c.conn.SetReadDeadline(time.Time{})
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		deadline := time.Now().Add(initReadPollInterval)
+		if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+			deadline = ctxDeadline
+		}
+		if err := c.conn.SetReadDeadline(deadline); err != nil {
+			return err
+		}
+
+		n, err := c.conn.Read(buf)
+		if n > 0 && onData != nil && onData(buf[:n]) {
+			return nil
+		}
+		if err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				continue
+			}
+			return err
 		}
 	}
 }

@@ -7,14 +7,33 @@ import Header from './components/Header'
 import MachinesTable from './components/MachinesTable'
 import DevicePanel from './components/DevicePanel'
 import LogsPanel from './components/LogsPanel'
+import ReportsPage from './components/ReportsPage'
 import DeviceSettingsPage from './components/DeviceSettingsPage'
 import DeviceSettingsModal from './components/DeviceSettingsModal'
 
 function AppShell() {
   const [activeTab, setActiveTab] = useState('dashboard')
+  const [reportMachineKey, setReportMachineKey] = useState('all')
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
   const [editingMachine, setEditingMachine] = useState(null)
   const { selectedMachine, setSelectedKey } = useCnc()
+
+  const handleTabChange = (nextTab) => {
+    if (nextTab === 'reports' && activeTab !== 'reports') {
+      setReportMachineKey('all')
+    }
+    setActiveTab(nextTab)
+  }
+
+  const handleOpenMachineReport = (uniqueKey) => {
+    setReportMachineKey(uniqueKey || 'all')
+    setActiveTab('reports')
+  }
+
+  const handleSelectMachineFromReport = (uniqueKey) => {
+    if (uniqueKey) setSelectedKey(uniqueKey)
+    setActiveTab('dashboard')
+  }
 
   const handleOpenAddDevice = () => {
     setEditingMachine(null)
@@ -35,7 +54,7 @@ function AppShell() {
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <Header
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={handleTabChange}
         onOpenAddDevice={handleOpenAddDevice}
       />
 
@@ -53,6 +72,7 @@ function AppShell() {
                   machine={selectedMachine}
                   onClose={() => setSelectedKey(null)}
                   onEditDevice={handleOpenEditDevice}
+                  onOpenReport={handleOpenMachineReport}
                 />
               )}
             </div>
@@ -60,6 +80,11 @@ function AppShell() {
               <LogsPanel />
             </div>
           </div>
+        ) : activeTab === 'reports' ? (
+          <ReportsPage
+            initialMachineKey={reportMachineKey}
+            onSelectMachineForControl={handleSelectMachineFromReport}
+          />
         ) : (
           <DeviceSettingsPage
             onAddDevice={handleOpenAddDevice}

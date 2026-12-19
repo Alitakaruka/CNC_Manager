@@ -15,10 +15,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const BaseTimeout = 11
+const (
+	BaseTimeout        = 11
+	initDeviceTimeout  = 5 * time.Second
+	initProbeDelay     = 300 * time.Millisecond
+	initRetryDelay     = 2 * time.Second
+	maxInitBufferBytes = 16 * 1024
+)
 
 type noCopy struct{}
 
@@ -37,6 +44,7 @@ type CNCCore struct {
 	handles     CNCService.Handles
 	currentTask *CNCService.Task
 	mutex       sync.RWMutex
+	deviceName  atomic.Value
 	watchDog    *CNCService.WatchDog
 	Transmitter *CNCService.Transmitter
 	Connection  Connectors.CNCConnector
@@ -87,9 +95,11 @@ func (cnc *CNCCore) StartTask(file []byte) error {
 			if !ok {
 				break
 			}
+			cnc.mutex.Lock()
 			cnc.dto.Progress = state.Progress
 			cnc.dto.Flags.Pause = state.Paused
 			cnc.dto.Flags.IsStoppedTask = state.Stopped
+			cnc.mutex.Unlock()
 			cnc.ModifyChange()
 		}
 	}()
@@ -98,7 +108,7 @@ func (cnc *CNCCore) StartTask(file []byte) error {
 }
 
 func (cnc *CNCCore) CNCStart() {
-	cnc.CreateLogFile()
+	// cnc.CreateLogFile()
 
 	go func() {
 		select {
@@ -120,7 +130,11 @@ func (cnc *CNCCore) readResponses() {
 		case <-cnc.IsClose:
 			return
 		case command := <-cnc.commands:
+			cnc.mutex.Lock()
 			cnc.handles.ParseCommand(&cnc.dto, command)
+			name := cnc.dto.CNCName
+			cnc.mutex.Unlock()
+			cnc.deviceName.Store(name)
 		}
 	}
 }
@@ -138,18 +152,56 @@ func (cnc *CNCCore) InitDevice() (err error) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), initDeviceTimeout)
 	defer cancel()
-	buf := cnc.Connection.ReadWithContext(ctx)
 
-	handles, ok := threedprinters.InitDeviceByCommand(buf)
-	if len(buf) == 0 {
-		cnc.SendMessage([]byte(gcode.Identification))
-		cnc.Connection.Read(buf)
-		handles, ok = threedprinters.InitDeviceByCommand(buf)
-	}
+	probeDone := make(chan struct{})
+	go func() {
+		defer close(probeDone)
+		probeCmd := []byte(gcode.Identification + "\r\n")
+
+		timer := time.NewTimer(initProbeDelay)
+		defer timer.Stop()
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			_, _ = cnc.Connection.Write(probeCmd)
+		}
+
+		timer.Reset(initRetryDelay - initProbeDelay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+			_, _ = cnc.Connection.Write(probeCmd)
+		}
+	}()
+
+	var (
+		handles CNCService.Handles
+		ok      bool
+		acc     = make([]byte, 0, 1024)
+	)
+
+	readErr := cnc.Connection.ReadWithContext(ctx, func(chunk []byte) bool {
+		acc = append(acc, chunk...)
+		if h, matched := threedprinters.InitDeviceByCommand(acc); matched {
+			handles = h
+			ok = true
+			return true
+		}
+		return len(acc) >= maxInitBufferBytes
+	})
+
+	cancel()
+	<-probeDone
 
 	if !ok {
+		if readErr != nil && !errors.Is(readErr, context.DeadlineExceeded) && !errors.Is(readErr, context.Canceled) {
+			return fmt.Errorf("device initialization failed: %w", readErr)
+		}
 		return errors.New("device initialization failed")
 	}
 	cnc.handles = handles
@@ -174,7 +226,7 @@ func (cnc *CNCCore) InitDevice() (err error) {
 		Close:       cnc.CloseConnection,
 	})
 
-	go cnc.StartWatchDog()
+	cnc.StartWatchDog()
 	go cnc.readConnectionAsync()
 	go cnc.readResponses()
 	go cnc.prepareCommands()
@@ -185,16 +237,31 @@ func (cnc *CNCCore) InitDevice() (err error) {
 		return err
 	}
 
+	cnc.mutex.Lock()
 	cnc.dto.Flags.Connected = true
+	cnc.mutex.Unlock()
 	return nil
+}
+
+func (cnc *CNCCore) getDeviceName() string {
+	if v := cnc.deviceName.Load(); v != nil {
+		if name, ok := v.(string); ok {
+			return name
+		}
+	}
+	return ""
 }
 
 func (cnc *CNCCore) WriteLog(logLevel, msg string) {
 	if msg == "" {
 		return
 	}
-	dto := cnc.GetDTO()
-	cnc.Logs <- CNCService.Log{Level: logLevel, Message: dto.CNCName + ":" + msg}
+	entry := CNCService.Log{Level: logLevel, Message: cnc.getDeviceName() + ":" + msg}
+	select {
+	case cnc.Logs <- entry:
+	case <-cnc.IsClose:
+		return
+	}
 	cnc.ModifyChange()
 }
 
@@ -230,24 +297,29 @@ func (cnc *CNCCore) checkConnectionAsync() {
 	cancel()
 }
 
-func (cnc *CNCCore) CreateLogFile() {
-	file, err := os.OpenFile(
-		cnc.dto.CNCName+".log",
-		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
-		0666,
-	)
-	if err != nil {
-		return
-	}
-	cnc.LogFile = file
-}
+// func (cnc *CNCCore) CreateLogFile() {
+// 	file, err := os.OpenFile(
+// 		cnc.dto.CNCName+".log",
+// 		os.O_APPEND|os.O_CREATE|os.O_WRONLY,
+// 		0666,
+// 	)
+// 	if err != nil {
+// 		return
+// 	}
+// 	cnc.LogFile = file
+// }
 
 func (cnc *CNCCore) GetDTO() CNCService.CNC_DTO {
+	cnc.mutex.RLock()
+	defer cnc.mutex.RUnlock()
 	return cnc.dto
 }
 
 func (cnc *CNCCore) SetDTO(dto CNCService.CNC_DTO) {
+	cnc.mutex.Lock()
 	cnc.dto = dto
+	cnc.mutex.Unlock()
+	cnc.deviceName.Store(dto.CNCName)
 }
 
 func (cnc *CNCCore) prepareCommands() {
@@ -279,20 +351,18 @@ func (cnc *CNCCore) SendMessage(message []byte) error {
 func (cnc *CNCCore) Connect() error {
 	select {
 	case <-cnc.IsClose:
+		cnc.once = sync.Once{}
 		cnc.IsClose = make(chan struct{}, 1)
 		cnc.IsTaskEnd = make(chan struct{})
 		cnc.IsChange = make(chan struct{}, 1)
 	default:
 	}
 
-	if cnc.Connection == nil {
-		connector, err := GetConnector(cnc.dto.ConnectionString)
-		if err != nil {
-			return err
-		}
-		cnc.Connection = connector
+	connector, err := GetConnector(cnc.dto.ConnectionString)
+	if err != nil {
+		return err
 	}
-
+	cnc.Connection = connector
 	return cnc.Connection.Connect()
 }
 
@@ -368,9 +438,6 @@ func (cnc *CNCCore) PauseTask() {
 
 func (cnc *CNCCore) CloseConnection(cause string) {
 	cnc.once.Do(func() {
-		cnc.mutex.Lock()
-		defer cnc.mutex.Unlock()
-
 		cnc.WriteLog(CNCService.LogLevelError, "The device was close!")
 		log.Printf("Connection closed. Cause: %v\n", cause)
 
@@ -385,11 +452,14 @@ func (cnc *CNCCore) CloseConnection(cause string) {
 		if cnc.currentTask != nil {
 			cnc.currentTask.Stop()
 		}
-		close(cnc.IsClose)
-		close(cnc.IsChange)
-		close(cnc.IsTaskEnd)
+
+		cnc.mutex.Lock()
 		cnc.dto.Progress = 0.0
 		cnc.dto.Flags.Connected = false
+		cnc.mutex.Unlock()
+
+		close(cnc.IsClose)
+		close(cnc.IsTaskEnd)
 	})
 }
 

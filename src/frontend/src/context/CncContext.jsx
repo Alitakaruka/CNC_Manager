@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CncContext } from './useCnc'
 import wsClient from '../api/wsClient'
-import { requestMachines } from '../api/cncApi'
+import {
+  deleteDeviceFile as apiDeleteDeviceFile,
+  executeStoredFile as apiExecuteStoredFile,
+  getAllReports as apiGetAllReports,
+  getDeviceFiles as apiGetDeviceFiles,
+  getDeviceReport as apiGetDeviceReport,
+  isBackendCommandUnsupported,
+  requestMachines,
+} from '../api/cncApi'
 import {
   applyPrintersPayload,
+  normalizeDeviceFilesPayload,
+  normalizeDeviceReport,
   normalizeLogEntry,
   normalizeMachine,
   safeParseObject,
@@ -35,11 +45,22 @@ export function CncProvider({ children }) {
   })
   const [logs, setLogs] = useState([])
 
+  const [deviceFilesByKey, setDeviceFilesByKey] = useState({})
+  const [filesLoadingByKey, setFilesLoadingByKey] = useState({})
+
+  const [reportsByKey, setReportsByKey] = useState({})
+  const [reportsLoading, setReportsLoading] = useState(false)
+
+  const machinesRef = useRef(machines)
   const recentOfflineRef = useRef(new Map())
   const syncTimerRef = useRef(null)
   const emptyCheckTimerRef = useRef(null)
   const printersSeqRef = useRef(0)
   const wasClosedRef = useRef(false)
+
+  useEffect(() => {
+    machinesRef.current = machines
+  }, [machines])
 
   const syncMachines = useCallback(async () => {
     if (!wsClient.isConnected) return false
@@ -189,6 +210,118 @@ export function CncProvider({ children }) {
     wsClient.reconnectNow({ force: true })
   }, [])
 
+  const applyDeviceFiles = useCallback((uniqueKey, payload) => {
+    if (!uniqueKey) return []
+    const files = normalizeDeviceFilesPayload(payload)
+    setDeviceFilesByKey((prev) => ({ ...prev, [uniqueKey]: files }))
+    return files
+  }, [])
+
+  const fetchDeviceFiles = useCallback(
+    async (uniqueKey) => {
+      if (!uniqueKey || !wsClient.isConnected) return []
+
+      setFilesLoadingByKey((prev) => ({ ...prev, [uniqueKey]: true }))
+      try {
+        const res = await apiGetDeviceFiles(uniqueKey)
+        return applyDeviceFiles(uniqueKey, res)
+      } catch {
+        return []
+      } finally {
+        setFilesLoadingByKey((prev) => ({ ...prev, [uniqueKey]: false }))
+      }
+    },
+    [applyDeviceFiles]
+  )
+
+  const reprintStoredFile = useCallback(
+    async (uniqueKey, fileName) => {
+      await apiExecuteStoredFile(uniqueKey, fileName)
+      syncMachines()
+    },
+    [syncMachines]
+  )
+
+  const removeStoredFile = useCallback(async (uniqueKey, fileName) => {
+    await apiDeleteDeviceFile(uniqueKey, fileName)
+    setDeviceFilesByKey((prev) => ({
+      ...prev,
+      [uniqueKey]: (prev[uniqueKey] || []).filter((f) => f.fileName !== fileName),
+    }))
+  }, [])
+
+  const applyReport = useCallback((uniqueKey, rawReport) => {
+    const normalized = normalizeDeviceReport(rawReport, uniqueKey)
+    if (!normalized || !normalized.uniqueKey) return null
+    setReportsByKey((prev) => ({
+      ...prev,
+      [normalized.uniqueKey]: normalized,
+    }))
+    return normalized
+  }, [])
+
+  const fetchDeviceReport = useCallback(
+    async (uniqueKey) => {
+      if (!uniqueKey || !wsClient.isConnected) return null
+
+      setReportsLoading(true)
+      try {
+        const res = await apiGetDeviceReport(uniqueKey)
+        return applyReport(uniqueKey, res)
+      } catch {
+        return null
+      } finally {
+        setReportsLoading(false)
+      }
+    },
+    [applyReport]
+  )
+
+  const fetchAllReports = useCallback(async () => {
+    if (!wsClient.isConnected) return
+    const currentMachines = machinesRef.current
+
+    setReportsLoading(true)
+    try {
+      const bulk = await apiGetAllReports()
+      const parsed = typeof bulk === 'string' ? safeParseObject(bulk) : bulk
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          const norm = normalizeDeviceReport(item)
+          if (norm?.uniqueKey) applyReport(norm.uniqueKey, norm)
+        }
+      } else if (parsed && typeof parsed === 'object') {
+        const entries =
+          parsed.reports && typeof parsed.reports === 'object'
+            ? parsed.reports
+            : parsed
+        for (const [key, val] of Object.entries(entries)) {
+          applyReport(key, val)
+        }
+      }
+      return
+    } catch (err) {
+      if (!isBackendCommandUnsupported(err)) {
+        setReportsLoading(false)
+        return
+      }
+    }
+
+    // Fallback to per-machine getReport if bulk getReports isn't implemented
+    try {
+      for (const m of currentMachines) {
+        try {
+          const res = await apiGetDeviceReport(m.uniqueKey)
+          applyReport(m.uniqueKey, res)
+        } catch (err) {
+          if (isBackendCommandUnsupported(err)) break
+        }
+      }
+    } finally {
+      setReportsLoading(false)
+    }
+  }, [applyReport])
+
   useEffect(() => {
     const handlePrintersPayload = (payload) => {
       printersSeqRef.current += 1
@@ -269,6 +402,37 @@ export function CncProvider({ children }) {
     const offPrinterUpdate = wsClient.on('printerUpdate', handlePrintersPayload)
     const offDevices = wsClient.on('devices', handlePrintersPayload)
 
+    const offDeviceFiles = wsClient.on('deviceFiles', (raw) => {
+      const data = safeParseObject(raw)
+      if (!data || Array.isArray(data)) return
+      const key = String(data.uniqueKey ?? data.UniqueKey ?? '').trim()
+      if (!key) return
+      applyDeviceFiles(key, data.files ?? data.Files ?? [])
+    })
+
+    const offReport = wsClient.on('report', (raw) => {
+      const data = safeParseObject(raw)
+      if (!data || Array.isArray(data)) return
+      const key = String(data.uniqueKey ?? data.UniqueKey ?? '').trim()
+      if (!key) return
+      applyReport(key, data.report ?? data.Report ?? data)
+    })
+
+    const offReports = wsClient.on('reports', (raw) => {
+      const data = safeParseObject(raw)
+      if (!data) return
+      if (Array.isArray(data)) {
+        for (const item of data) {
+          const norm = normalizeDeviceReport(item)
+          if (norm?.uniqueKey) applyReport(norm.uniqueKey, norm)
+        }
+      } else {
+        for (const [key, val] of Object.entries(data)) {
+          applyReport(key, val)
+        }
+      }
+    })
+
     const offStatus = wsClient.on('status', (raw) => {
       const data = safeParseObject(raw)
       if (data && !Array.isArray(data)) {
@@ -335,6 +499,9 @@ export function CncProvider({ children }) {
       offPrinters()
       offPrinterUpdate()
       offDevices()
+      offDeviceFiles()
+      offReport()
+      offReports()
       offStatus()
       offInfo()
       offLog()
@@ -344,6 +511,8 @@ export function CncProvider({ children }) {
     markMachineOffline,
     clearOfflineSuppression,
     isRecentlyClosed,
+    applyDeviceFiles,
+    applyReport,
   ])
 
   const selectedMachine = useMemo(
@@ -371,6 +540,15 @@ export function CncProvider({ children }) {
       markMachineOffline,
       upsertMachineLocally,
       removeMachineLocally,
+      deviceFilesByKey,
+      filesLoadingByKey,
+      fetchDeviceFiles,
+      reprintStoredFile,
+      removeStoredFile,
+      reportsByKey,
+      reportsLoading,
+      fetchDeviceReport,
+      fetchAllReports,
     }),
     [
       wsConnected,
@@ -390,6 +568,15 @@ export function CncProvider({ children }) {
       markMachineOffline,
       upsertMachineLocally,
       removeMachineLocally,
+      deviceFilesByKey,
+      filesLoadingByKey,
+      fetchDeviceFiles,
+      reprintStoredFile,
+      removeStoredFile,
+      reportsByKey,
+      reportsLoading,
+      fetchDeviceReport,
+      fetchAllReports,
     ]
   )
 

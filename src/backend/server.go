@@ -83,8 +83,10 @@ func mainHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *CNCServer) wsCallback(client *Client, message []byte) {
-	response := s.ExecuteWSMessage(message)
-	client.WriteMessage(response)
+	go func() {
+		response := s.ExecuteWSMessage(message)
+		client.WriteMessage(response)
+	}()
 }
 
 func (s *CNCServer) ExecuteWSMessage(msg []byte) []byte {

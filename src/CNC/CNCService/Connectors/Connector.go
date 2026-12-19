@@ -9,7 +9,7 @@ import (
 type CNCConnector interface {
 	Connect() error
 	Reconnect() error
-	ReadWithContext(ctx context.Context) []byte
+	ReadWithContext(ctx context.Context, onData func([]byte) bool) error
 	io.ReadWriteCloser
 	WaitClosed() chan struct{}
 }
@@ -23,6 +23,7 @@ type trackCloser struct {
 }
 
 func (t *trackCloser) InitTracker(rwc io.ReadWriteCloser) {
+	t.once = sync.Once{}
 	t.closed = make(chan struct{})
 	t.ReadWriteCloser = rwc
 }

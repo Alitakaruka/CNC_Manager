@@ -305,3 +305,232 @@ export function getAcceptedTaskExtensions(machine) {
   if (t.includes('SLS') || t.includes('SLA')) return '.sl1s,.zip'
   return '.gcode,.gco,.nc'
 }
+
+export function formatFileSize(bytes) {
+  const num = toNumber(bytes, 0)
+  if (num <= 0) return '—'
+  if (num < 1024) return `${Math.round(num)} B`
+  if (num < 1024 * 1024) return `${(num / 1024).toFixed(1)} KB`
+  return `${(num / (1024 * 1024)).toFixed(2)} MB`
+}
+
+export const REPORT_STATUSES = [
+  'Success',
+  'Running',
+  'Cancel',
+  'Abort',
+  'Undefined',
+]
+
+export function normalizeTaskStatus(rawStatus) {
+  const s = String(rawStatus || '').trim().toLowerCase()
+  if (s === 'success' || s === 'done' || s === 'completed' || s === 'ok') {
+    return 'Success'
+  }
+  if (s === 'running' || s === 'printing' || s === 'in_progress' || s === 'active') {
+    return 'Running'
+  }
+  if (s === 'cancel' || s === 'cancelled' || s === 'canceled' || s === 'stopped') {
+    return 'Cancel'
+  }
+  if (s === 'abort' || s === 'aborted' || s === 'error' || s === 'failed') {
+    return 'Abort'
+  }
+  return 'Undefined'
+}
+
+/**
+ * Normalize stored file item received from Go backend.
+ * Accepts either plain filename string (Repository.GetDeviceFileList -> []string)
+ * or object { fileName/name, size?, updatedAt?, lastPrintedAt?, printCount?, status? }.
+ */
+export function normalizeStoredFile(raw) {
+  if (!raw) return null
+  if (typeof raw === 'string') {
+    const fileName = raw.trim()
+    if (!fileName) return null
+    return {
+      fileName,
+      size: 0,
+      printCount: 0,
+      lastPrintedAt: '',
+      lastStatus: '',
+    }
+  }
+  if (typeof raw !== 'object') return null
+  const fileName = String(
+    raw.fileName ?? raw.FileName ?? raw.name ?? raw.Name ?? ''
+  ).trim()
+  if (!fileName) return null
+
+  const rawStatus =
+    raw.lastStatus ?? raw.LastStatus ?? raw.status ?? raw.Status ?? ''
+
+  return {
+    fileName,
+    size: Math.max(0, toNumber(raw.size ?? raw.Size, 0)),
+    printCount: Math.max(0, toNumber(raw.printCount ?? raw.PrintCount, 0)),
+    lastPrintedAt: String(
+      raw.lastPrintedAt ??
+        raw.LastPrintedAt ??
+        raw.updatedAt ??
+        raw.UpdatedAt ??
+        raw.modTime ??
+        raw.ModTime ??
+        ''
+    ).trim(),
+    lastStatus: rawStatus ? normalizeTaskStatus(rawStatus) : '',
+  }
+}
+
+export function normalizeDeviceFilesPayload(payload) {
+  let resolved = payload
+  if (typeof resolved === 'string') {
+    resolved = safeParseObject(resolved)
+  }
+  if (!resolved) return []
+
+  const list = Array.isArray(resolved)
+    ? resolved
+    : Array.isArray(resolved.files)
+      ? resolved.files
+      : Array.isArray(resolved.Files)
+        ? resolved.Files
+        : []
+
+  return list.map(normalizeStoredFile).filter(Boolean)
+}
+
+/**
+ * Normalize Go Repository.jobHistoryEntry:
+ * { StartTime, EndTime, FileName, Time, Status } (supports both PascalCase & camelCase)
+ */
+export function normalizeJobHistoryEntry(raw, fallbackUniqueKey = '', idx = 0) {
+  if (!raw || typeof raw !== 'object') return null
+
+  const fileName = String(
+    raw.FileName ?? raw.fileName ?? raw.name ?? ''
+  ).trim()
+  const startTime = String(raw.StartTime ?? raw.startTime ?? '').trim()
+  const endTime = String(raw.EndTime ?? raw.endTime ?? '').trim()
+  const duration = String(raw.Time ?? raw.time ?? raw.duration ?? '').trim()
+  const status = normalizeTaskStatus(raw.Status ?? raw.status)
+  const uniqueKey = String(
+    raw.uniqueKey ?? raw.UniqueKey ?? fallbackUniqueKey
+  ).trim()
+
+  return {
+    id:
+      raw.id ||
+      `${uniqueKey || 'job'}-${fileName || 'file'}-${startTime || idx}-${idx}`,
+    uniqueKey,
+    fileName: fileName || '—',
+    startTime,
+    endTime,
+    duration,
+    status,
+  }
+}
+
+/**
+ * Normalize Go Repository.cncReport:
+ * { TotalJobTime, TotalWorkTime, JobHistory, TotalFilesExecuted }
+ */
+export function normalizeDeviceReport(rawInput, fallbackUniqueKey = '') {
+  const raw = safeParseObject(rawInput)
+  if (!raw || Array.isArray(raw)) return null
+
+  const uniqueKey = String(
+    raw.uniqueKey ?? raw.UniqueKey ?? fallbackUniqueKey
+  ).trim()
+  const rawHistory = raw.JobHistory ?? raw.jobHistory
+  const jobHistory = Array.isArray(rawHistory)
+    ? rawHistory
+        .map((entry, idx) => normalizeJobHistoryEntry(entry, uniqueKey, idx))
+        .filter(Boolean)
+    : []
+
+  const totalFilesExecuted = Math.max(
+    0,
+    toNumber(
+      raw.TotalFilesExecuted ?? raw.totalFilesExecuted,
+      jobHistory.length
+    )
+  )
+
+  return {
+    uniqueKey,
+    totalJobTime: String(
+      raw.TotalJobTime ?? raw.totalJobTime ?? ''
+    ).trim(),
+    totalWorkTime: String(
+      raw.TotalWorkTime ?? raw.totalWorkTime ?? ''
+    ).trim(),
+    totalFilesExecuted,
+    jobHistory,
+  }
+}
+
+/**
+ * Parse human/Go duration strings such as "1h 25m", "2d 4h 10m", "01:15:00",
+ * "45m 12s", "1h20m30s", or numeric seconds into total seconds for aggregation.
+ */
+export function parseDurationToSeconds(raw) {
+  if (raw == null || raw === '') return 0
+  if (typeof raw === 'number') return Number.isFinite(raw) ? Math.max(0, raw) : 0
+
+  const str = String(raw).trim()
+  if (!str) return 0
+  if (/^\d+(?:\.\d+)?$/.test(str)) return Math.max(0, Number(str))
+
+  // HH:MM:SS or MM:SS
+  const colonParts = str.split(':')
+  if (
+    (colonParts.length === 2 || colonParts.length === 3) &&
+    colonParts.every((p) => /^\d+$/.test(p.trim()))
+  ) {
+    const nums = colonParts.map((p) => Number(p.trim()))
+    if (nums.length === 3) return nums[0] * 3600 + nums[1] * 60 + nums[2]
+    return nums[0] * 60 + nums[1]
+  }
+
+  let total = 0
+  const regex = /(\d+(?:\.\d+)?)\s*(d|day|days|д|дн|h|hr|hrs|ч|m|min|mins|м|мин|s|sec|secs|с|сек)/gi
+  let match
+  while ((match = regex.exec(str)) !== null) {
+    const val = Number(match[1])
+    const unit = match[2].toLowerCase()
+    if (unit.startsWith('d') || unit.startsWith('д')) total += val * 86400
+    else if (unit.startsWith('h') || unit.startsWith('ч')) total += val * 3600
+    else if (unit.startsWith('m') || unit.startsWith('м')) total += val * 60
+    else if (unit.startsWith('s') || unit.startsWith('с')) total += val
+  }
+  return Math.round(total)
+}
+
+export function formatTotalSeconds(seconds, labels = { d: 'd', h: 'h', m: 'm' }) {
+  const sec = Math.max(0, Math.round(toNumber(seconds, 0)))
+  if (sec <= 0) return '0' + labels.m
+  const days = Math.floor(sec / 86400)
+  const hours = Math.floor((sec % 86400) / 3600)
+  const minutes = Math.floor((sec % 3600) / 60)
+  const parts = []
+  if (days > 0) parts.push(`${days}${labels.d}`)
+  if (hours > 0 || days > 0) parts.push(`${hours}${labels.h}`)
+  parts.push(`${minutes}${labels.m}`)
+  return parts.join(' ')
+}
+
+export function formatDateTimeShort(raw, locale = 'ru') {
+  if (!raw) return '—'
+  const parsed = Date.parse(raw)
+  if (Number.isNaN(parsed)) return String(raw)
+  return new Date(parsed).toLocaleString(locale === 'ru' ? 'ru-RU' : 'en-US', {
+    day: '2-digit',
+    month: '2-digit',
+    year: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+}
