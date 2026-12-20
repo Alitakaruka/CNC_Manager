@@ -3,7 +3,6 @@ package Connectors
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -22,8 +21,6 @@ func NewSerialConnector(portName string, baudRate int) *SerialConnector {
 }
 
 func (sc *SerialConnector) Connect() error {
-	fmt.Printf("sc.PortName: %v\n", sc.PortName)
-	fmt.Printf("sc.BaudRate: %v\n", sc.BaudRate)
 	mode := serial.Mode{
 		BaudRate: sc.BaudRate,
 		DataBits: 8,

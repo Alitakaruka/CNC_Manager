@@ -70,7 +70,7 @@ func NewCNCCore() *CNCCore {
 }
 
 func (cnc *CNCCore) StartTask(file []byte) error {
-	if cnc.currentTask == nil {
+	if cnc.currentTask == nil || cnc.currentTask.IsCancel() {
 		cnc.currentTask = CNCService.NewTask(file)
 	} else if !cnc.currentTask.IsCancel() {
 		return errors.New("task already exists")

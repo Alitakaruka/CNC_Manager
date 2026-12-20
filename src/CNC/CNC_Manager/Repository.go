@@ -3,7 +3,6 @@ package cncmanager
 import (
 	"CNCManager/src/CNC/CNCService"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"os"
@@ -107,7 +106,6 @@ func (d *Database) SaveSetting(data []CNCService.CNC_DTO) error {
 
 func (d *Database) SaveDeviceFile(uniqueKey, filename string, fileData []byte) error {
 	dir := filepath.Join(d.fileDir, uniqueKey)
-	fmt.Printf("dir: %v\n", dir)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		log.Println(err)
 		return err

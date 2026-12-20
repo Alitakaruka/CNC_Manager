@@ -95,7 +95,6 @@ func (s *CNCServer) ExecuteWSMessage(msg []byte) []byte {
 		log.Println(err)
 	}
 
-	fmt.Printf("wsMsg: %v\n", string(msg))
 	switch wsMsg.Type {
 	case "connect":
 		return s.connect(wsMsg)
@@ -292,7 +291,6 @@ func (s *CNCServer) getDeviceFiles(msg WSMessage) []byte {
 
 	fileList := s.Manager.GetFilesList(key.UniqueKey)
 
-	fmt.Printf("fileList: %v\n", fileList)
 	responce := struct {
 		Type  string `json:"type"`
 		ReqId string `json:"reqId"`
