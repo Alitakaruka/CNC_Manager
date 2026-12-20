@@ -159,6 +159,12 @@ type WSMessage struct {
 	Data  json.RawMessage `json:"data"`
 }
 
+type WSAnswer struct {
+	Type  string `json:"type"`
+	ReqId string `json:"reqId"`
+	Data  any    `json:"data"`
+}
+
 func wsAck(reqId string, ok bool) []byte {
 	responseAck := struct {
 		Type  string `json:"type"`

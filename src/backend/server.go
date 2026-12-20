@@ -95,6 +95,7 @@ func (s *CNCServer) ExecuteWSMessage(msg []byte) []byte {
 		log.Println(err)
 	}
 
+	fmt.Printf("wsMsg: %v\n", string(msg))
 	switch wsMsg.Type {
 	case "connect":
 		return s.connect(wsMsg)
@@ -102,6 +103,10 @@ func (s *CNCServer) ExecuteWSMessage(msg []byte) []byte {
 		return s.addDevice(wsMsg)
 	case "updateDevice":
 		return s.updateDevice(wsMsg)
+	case "getDeviceFiles":
+		return s.getDeviceFiles(wsMsg)
+	case "getReport":
+		return s.getDeviceReport(wsMsg)
 	case "deleteDevice":
 		return s.deleteDevice(wsMsg)
 	case "disconnect":
@@ -112,7 +117,7 @@ func (s *CNCServer) ExecuteWSMessage(msg []byte) []byte {
 		return s.getMachines(wsMsg)
 	case "command":
 		return s.commandGcode(wsMsg)
-	case "executeTask":
+	case "executeTask", "executeStoredFile":
 		return s.executeTask(wsMsg)
 	case "pauseTask", "resumeTask", "stopTask":
 		return s.changeTaskState(wsMsg, wsMsg.Type)
@@ -233,6 +238,10 @@ func (s *CNCServer) executeTask(msg WSMessage) []byte {
 	if err := json.Unmarshal(msg.Data, &task); err != nil {
 		return wsError(msg.ReqId, err.Error())
 	}
+
+	if len(task.FileData) == 0 {
+		task.FileData = s.Manager.GetFileData(task.UniqueKey, task.FileName)
+	}
 	if err := s.Manager.ExecuteTask(task.UniqueKey, task.FileName, task.FileData); err != nil {
 		return wsError(msg.ReqId, err.Error())
 	}
@@ -268,8 +277,44 @@ func (s *CNCServer) updateDevice(msg WSMessage) []byte {
 	if err := json.Unmarshal(msg.Data, &data); err != nil {
 		return wsError(msg.ReqId, err.Error())
 	}
-	if err := s.Manager.UpdateDevice(data.UniqueKey, data.ConnectionString); err != nil {
+	if err := s.Manager.UpdateDevice(data.UniqueKey, data.ConnectionString, data.CNCName); err != nil {
 		return wsError(msg.ReqId, err.Error())
 	}
+	return wsAck(msg.ReqId, true)
+}
+
+func (s *CNCServer) getDeviceFiles(msg WSMessage) []byte {
+	key := uniqueKeyPayload{}
+	err := json.Unmarshal(msg.Data, &key)
+	if err != nil {
+		wsError(msg.ReqId, err.Error())
+	}
+
+	fileList := s.Manager.GetFilesList(key.UniqueKey)
+
+	fmt.Printf("fileList: %v\n", fileList)
+	responce := struct {
+		Type  string `json:"type"`
+		ReqId string `json:"reqId"`
+		Data  struct {
+			Files []string `json:"files"`
+		} `json:"data"`
+	}{Type: "ack", ReqId: msg.ReqId, Data: struct {
+		Files []string "json:\"files\""
+	}{Files: fileList}}
+
+	js, err := json.Marshal(responce)
+	if err != nil {
+		return wsError(msg.ReqId, err.Error())
+	}
+
+	// fmt.Printf("responce: %v\n", string(js))
+	// s.Hub.Send(js, false)
+	return js
+}
+
+func (s *CNCServer) getDeviceReport(msg WSMessage) []byte {
+	// key := uniqueKeyPayload{}
+	// s.Manager.GetFilesList(key.UniqueKey)
 	return wsAck(msg.ReqId, true)
 }
