@@ -25,9 +25,9 @@ data/
 data/*.db
 
 # Binaries/artifacts
-CNCManager64
-CNC_Manager
-cnc_manager
+/CNCManager64
+/CNC_Manager
+/cnc_manager
 __debug_bin*
 
 # Go
