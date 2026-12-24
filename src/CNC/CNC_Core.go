@@ -420,7 +420,7 @@ func GetConnector(connectionString string) (Connectors.CNCConnector, error) {
 func (cnc *CNCCore) StopTask() error {
 
 	cnc.dto.ExecutingTask = false
-
+	cnc.dto.Progress = 0
 	if cnc.currentTask == nil {
 		return errors.New("the task is not exists")
 	}
