@@ -10,8 +10,8 @@ type CNC_DTO struct {
 	CNCName          string  `json:"CNCName"`
 	CncType          string  `json:"CncType"`
 	UniqueKey        string  `json:"uniqueKey"`
-	ExecutingTask    bool    `json:"executingTask"`
 	ConnectionString string  `json:"connectionString"`
+	ExecutingTask    bool    `json:"executingTask"`
 	Progress         float32 `json:"progress"`
 	TimeRemaining    int     `json:"timeRemaining"`
 	FileStorage      bool    `json:"fileStorage"`

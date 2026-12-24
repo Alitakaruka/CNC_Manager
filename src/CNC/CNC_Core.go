@@ -421,6 +421,7 @@ func (cnc *CNCCore) StopTask() error {
 
 	cnc.dto.ExecutingTask = false
 	cnc.dto.Progress = 0
+	cnc.dto.Flags.IsExecutingTask = false
 	if cnc.currentTask == nil {
 		return errors.New("the task is not exists")
 	}
