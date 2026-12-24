@@ -4,44 +4,6 @@ import (
 	"context"
 )
 
-const (
-	StatusRunning = "Running"
-	StatusPause   = "Pause"
-	StatusNone    = "None"
-)
-
-type MutableData struct {
-	ExecutingTask bool    `json:"executingTask"`
-	Progress      float32 `json:"progress"`
-	CncType       string  `json:"CncType"`
-	Position      struct {
-		X float32 `json:"X"`
-		Y float32 `json:"Y"`
-		Z float32 `json:"Z"`
-	} `json:"position"`
-
-	Width  int `json:"width"`
-	Length int `json:"length"`
-	Height int `json:"height"`
-
-	Printer3D struct {
-		Extruder1 struct {
-			CurTemp  int
-			NeedTemp int
-		}
-		Extruder2 struct {
-			CurTemp  int
-			NeedTemp int
-		}
-		Bed struct {
-			CurTemp  int
-			NeedTemp int
-		}
-	}
-
-	Fans map[int]uint8
-}
-
 type CNC_DTO struct {
 	Extras any `json:"Extras"`
 
@@ -55,11 +17,6 @@ type CNC_DTO struct {
 	FileStorage      bool    `json:"fileStorage"`
 	StorageFilesFMT  string  `json:"storageFilesFMT"`
 	Firmware         string  `json:"firmware"`
-	Connected        bool    `json:"Connected"`
-	Task             struct {
-		Status   string  `json:"status"`
-		Progress float32 `json:"progress"`
-	}
 
 	Position struct {
 		X float32 `json:"X"`

@@ -333,8 +333,7 @@ func (m *CNCManager) ResumeTask(key string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	cnc.ResumeTask()
-	return nil
+	return cnc.ResumeTask()
 }
 
 func (m *CNCManager) StopTask(key string) error {
@@ -342,8 +341,7 @@ func (m *CNCManager) StopTask(key string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	cnc.StopTask()
-	return nil
+	return cnc.StopTask()
 }
 
 func (m *CNCManager) PauseTask(key string) error {
@@ -351,8 +349,7 @@ func (m *CNCManager) PauseTask(key string) error {
 	if !ok {
 		return ErrNotFound
 	}
-	cnc.PauseTask()
-	return nil
+	return cnc.PauseTask()
 }
 
 func GenerateRandomKey() string {

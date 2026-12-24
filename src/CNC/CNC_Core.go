@@ -151,7 +151,6 @@ func (cnc *CNCCore) InitDevice() (err error) {
 			cnc.CloseConnection(err.Error())
 		}
 	}()
-
 	ctx, cancel := context.WithTimeout(context.Background(), initDeviceTimeout)
 	defer cancel()
 
@@ -418,22 +417,43 @@ func GetConnector(connectionString string) (Connectors.CNCConnector, error) {
 	return Connectors.NewIpConnector(host, port), nil
 }
 
-func (cnc *CNCCore) StopTask() {
-	if cnc.currentTask != nil {
-		cnc.currentTask.Stop()
+func (cnc *CNCCore) StopTask() error {
+
+	cnc.dto.ExecutingTask = false
+
+	if cnc.currentTask == nil {
+		return errors.New("the task is not exists")
 	}
+
+	if cnc.currentTask.IsCancel() {
+		return errors.New("the task is cancel")
+	}
+	cnc.currentTask.Stop()
+	return nil
 }
 
-func (cnc *CNCCore) ResumeTask() {
-	if cnc.currentTask != nil {
-		cnc.currentTask.Resume()
+func (cnc *CNCCore) ResumeTask() error {
+	if cnc.currentTask == nil {
+		return errors.New("the task is not exists")
 	}
+
+	if cnc.currentTask.IsCancel() {
+		return errors.New("the task is cancel")
+	}
+	cnc.currentTask.Resume()
+	return nil
 }
 
-func (cnc *CNCCore) PauseTask() {
-	if cnc.currentTask != nil {
-		cnc.currentTask.Pause()
+func (cnc *CNCCore) PauseTask() error {
+	if cnc.currentTask == nil {
+		return errors.New("the task is not exists")
 	}
+
+	if cnc.currentTask.IsCancel() {
+		return errors.New("the task is cancel")
+	}
+	cnc.currentTask.Pause()
+	return nil
 }
 
 func (cnc *CNCCore) CloseConnection(cause string) {

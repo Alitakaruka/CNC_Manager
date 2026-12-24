@@ -50,28 +50,15 @@ func (c *Client) ReadPump(callback func(client *Client, message []byte)) {
 }
 
 func (c *Client) WritePump() {
-	ticker := time.NewTicker(10 * time.Second)
 	defer func() {
-		ticker.Stop()
 		c.conn.Close()
 	}()
 
-	for {
-		select {
-		case message, ok := <-c.send:
-			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if !ok {
-				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
-				return
-			}
-			c.WriteMessage(message)
-		case <-ticker.C:
-			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
-				return
-			}
-		}
+	for msg := range c.send {
+		c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		c.WriteMessage(msg)
 	}
+	c.conn.WriteMessage(websocket.CloseMessage, []byte{})
 }
 
 func ServeWs(hub *Hub, readCallback func(client *Client, message []byte), w http.ResponseWriter, r *http.Request) {
@@ -97,6 +84,7 @@ type Hub struct {
 	register    chan *Client
 	unregister  chan *Client
 	memLen      int
+	mu          sync.Mutex
 }
 
 func NewHub(memoryLength int) *Hub {
@@ -116,6 +104,8 @@ func (h *Hub) Run() {
 		case client := <-h.register:
 			h.clients[client] = true
 			h.ActiveUsers++
+
+			h.mu.Lock()
 			for _, val := range h.ramBuffer {
 				select {
 				case client.send <- val:
@@ -124,6 +114,8 @@ func (h *Hub) Run() {
 					delete(h.clients, client)
 				}
 			}
+			h.mu.Unlock()
+
 		case client := <-h.unregister:
 			if _, ok := h.clients[client]; ok {
 				delete(h.clients, client)
@@ -145,10 +137,14 @@ func (h *Hub) Run() {
 
 func (h *Hub) Send(msg []byte, saveInMemory bool) {
 	if saveInMemory {
-		h.ramBuffer = append(h.ramBuffer, msg)
-		if len(h.ramBuffer) > h.memLen {
-			h.ramBuffer = h.ramBuffer[1:]
-		}
+		go func() {
+			h.mu.Lock()
+			h.ramBuffer = append(h.ramBuffer, msg)
+			if len(h.ramBuffer) > h.memLen {
+				h.ramBuffer = h.ramBuffer[1:]
+			}
+			h.mu.Unlock()
+		}()
 	}
 	h.broadcast <- msg
 }
